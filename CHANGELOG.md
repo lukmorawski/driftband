@@ -6,6 +6,22 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-27
+
+### Added
+- Published images are signed with cosign by the release workflow
+  (keyless, the certificate names the workflow and the tag). SECURITY.md
+  shows how to verify one.
+
+### Security
+- The image is rebuilt with the current Alpine 3.25 packages, which brings
+  the fixes of BusyBox published after 0.3.0. Nothing in Driftband's own
+  code was affected.
+
+### Changed
+- Dependencies: pgx 5.14.1 and golang.org/x/crypto 0.62.0; Playwright
+  1.66.1 for the browser tests.
+
 ## [0.3.0] - 2026-12-09
 
 ### Added
@@ -173,7 +189,8 @@ First public release.
 - Test suite on four layers: backend with the security matrix over every
   API route, supply chain scanning, browser tests and OWASP ZAP.
 
-[Unreleased]: https://github.com/lukmorawski/driftband/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/lukmorawski/driftband/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/lukmorawski/driftband/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/lukmorawski/driftband/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/lukmorawski/driftband/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/lukmorawski/driftband/compare/v0.1.1...v0.2.0

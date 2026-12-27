@@ -48,7 +48,7 @@ services:
       retries: 10
 
   driftband:
-    image: lukmorawski/driftband:0.3.0
+    image: lukmorawski/driftband:0.3.1
     restart: unless-stopped
     depends_on:
       db:
@@ -131,7 +131,16 @@ leaves a sign-in form and nothing else for visitors.
   default for containers, set explicitly above).
 - Works with a read-only root filesystem and `no-new-privileges`.
 - Every image ships with an SBOM and build provenance attestations
-  (`docker buildx imagetools inspect lukmorawski/driftband:0.3.0 --format '{{ json .SBOM }}'`).
+  (`docker buildx imagetools inspect lukmorawski/driftband:0.3.1 --format '{{ json .SBOM }}'`).
+- Releases from 0.3.1 on are signed with [cosign](https://docs.sigstore.dev/cosign/verifying/verify/)
+  by the release workflow of the GitHub repository, without a long-lived
+  key. To check that an image was built there from the tag it claims:
+
+  ```
+  cosign verify lukmorawski/driftband:X.Y.Z \
+    --certificate-identity https://github.com/lukmorawski/driftband/.github/workflows/release.yml@refs/tags/vX.Y.Z \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com
+  ```
 - Argon2id passwords, single sign-on with OpenID Connect (PKCE, verified
   ID tokens, accounts connected explicitly and never matched by email),
   two-factor authentication (security keys, passkeys, TOTP), rate-limited
@@ -145,7 +154,7 @@ leaves a sign-in form and nothing else for visitors.
 the application is serving and its database answers, and `503` otherwise.
 It needs no session; point your load balancer and monitoring at it. The
 image's built-in `HEALTHCHECK` uses the same endpoint. `docker run --rm
-lukmorawski/driftband:0.3.0 --version` prints the version.
+lukmorawski/driftband:0.3.1 --version` prints the version.
 
 ## Responsible use
 

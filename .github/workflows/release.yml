@@ -1,9 +1,9 @@
 name: Release
 
 # A version tag (vX.Y.Z) publishes the image to Docker Hub: tests, build for
-# amd64 and arm64, smoke test of both, push with SBOM and provenance, then
-# the Docker Hub overview. Needs the repository secrets DOCKERHUB_USERNAME
-# and DOCKERHUB_TOKEN.
+# amd64 and arm64, smoke test of both, push with SBOM and provenance, a
+# keyless cosign signature, then the Docker Hub overview. Needs the
+# repository secrets DOCKERHUB_USERNAME and DOCKERHUB_TOKEN.
 on:
   push:
     tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
@@ -45,6 +45,9 @@ jobs:
   image:
     needs: tests
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # the identity the signature is issued for
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -106,6 +109,7 @@ jobs:
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Build and push
+        id: push
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
@@ -122,6 +126,19 @@ jobs:
 
       - name: Published image
         run: docker buildx imagetools inspect "$IMAGE:${{ steps.v.outputs.version }}"
+
+      # The signature is made for the digest that was pushed, with a
+      # short-lived certificate that names this workflow and the tag, and is
+      # checked the way a user would check it.
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Sign the image
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          cosign sign --yes "$IMAGE@$DIGEST"
+          cosign verify "$IMAGE@$DIGEST" \
+            --certificate-identity "$GITHUB_SERVER_URL/$GITHUB_WORKFLOW_REF" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
 
       - name: Docker Hub overview
         env:

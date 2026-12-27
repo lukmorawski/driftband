@@ -23,5 +23,15 @@ acknowledgement within a few days.
 - The container runs as a non-root user with no Linux capabilities, a
   read-only root filesystem and `no-new-privileges`; published images carry
   SBOM and provenance attestations.
+- Images from release 0.3.1 on are signed with
+  [cosign](https://docs.sigstore.dev/cosign/verifying/verify/) by the
+  release workflow of this repository (keyless: the certificate names the
+  workflow and the tag). To verify one:
+
+  ```
+  cosign verify lukmorawski/driftband:X.Y.Z \
+    --certificate-identity https://github.com/lukmorawski/driftband/.github/workflows/release.yml@refs/tags/vX.Y.Z \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com
+  ```
 - Security regressions are guarded by an automated test suite; see
   [SECURITY-TESTING.md](SECURITY-TESTING.md).
