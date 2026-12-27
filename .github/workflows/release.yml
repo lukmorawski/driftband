@@ -129,16 +129,26 @@ jobs:
 
       # The signature is made for the digest that was pushed, with a
       # short-lived certificate that names this workflow and the tag, and is
-      # checked the way a user would check it.
+      # checked the way a user would check it. The registry lists a new
+      # signature only after a moment, so the check is repeated.
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - name: Sign the image
         env:
           DIGEST: ${{ steps.push.outputs.digest }}
         run: |
           cosign sign --yes "$IMAGE@$DIGEST"
-          cosign verify "$IMAGE@$DIGEST" \
-            --certificate-identity "$GITHUB_SERVER_URL/$GITHUB_WORKFLOW_REF" \
-            --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
+          verify() {
+            cosign verify "$IMAGE@$DIGEST" \
+              --certificate-identity "$GITHUB_SERVER_URL/$GITHUB_WORKFLOW_REF" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com
+          }
+          n=0
+          until verify > /dev/null 2>&1; do
+            n=$((n + 1))
+            if [ "$n" -ge 12 ]; then verify > /dev/null; break; fi
+            sleep 15
+          done
+          echo "signature verified"
 
       - name: Docker Hub overview
         env:

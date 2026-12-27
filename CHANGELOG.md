@@ -6,6 +6,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+- The release workflow checked the signature of a new image before the
+  registry listed it and reported a failure although the image was
+  signed. The check is now repeated for a few minutes.
+
 ## [0.3.1] - 2026-12-27
 
 ### Added
