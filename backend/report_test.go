@@ -306,7 +306,9 @@ func TestHostReport(t *testing.T) {
 	// As a file to keep, which may run nothing.
 	r = e.must(e.req(o.Member, "POST", pathf("/api/nodes/%d/report", host), body), 200, "report file")
 	doc := string(r.Body)
-	if !strings.Contains(doc, markup) {
+	// the same report, but for the moment each of the two was built at
+	built := regexp.MustCompile(`<footer>Generated [0-9: -]+`)
+	if !strings.Contains(built.ReplaceAllString(doc, "<footer>"), built.ReplaceAllString(markup, "<footer>")) || !built.MatchString(markup) {
 		t.Error("the file does not hold the same report as the application shows")
 	}
 	if ct := r.Header.Get("Content-Type"); ct != "text/html; charset=utf-8" {

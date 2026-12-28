@@ -94,20 +94,6 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "RELEASE_VERSION=$version" >> "$GITHUB_ENV"
 
-      # The provenance of the image records the event that started the
-      # build. It is cut down to what identifies the release: as GitHub
-      # delivers it, the event also carries email addresses.
-      - name: Event for the provenance
-        run: |
-          if jq '{ref, before, after, created, deleted, forced, compare,
-                  head_commit: (.head_commit | {id, timestamp, tree_id, url}),
-                  repository: (.repository | {full_name, html_url, default_branch, visibility})}' \
-               "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/event.json"; then
-            cat "$RUNNER_TEMP/event.json" > "$GITHUB_EVENT_PATH"
-          else
-            echo "::warning::the event could not be cut down; the provenance records it as delivered"
-          fi
-
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
