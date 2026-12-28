@@ -30,10 +30,14 @@ type App struct {
 	appURL              string        // public URL linked from notifications (APP_URL)
 	telegramAPI         string        // Telegram Bot API base URL
 	allowPrivateTargets bool          // tests only: allow webhooks on private addresses, also over http
-	privateTargets      bool          // NOTIFY_PRIVATE_TARGETS: webhook-style channels may reach private addresses
+	privateTargets      bool          // NOTIFY_PRIVATE_TARGETS: channels (webhooks, Zabbix, mail servers) may reach private addresses
 	retryDelay          time.Duration // base delay between delivery retries
 
 	testMode bool // TEST_INSTANCE: public test-instance limits (see limits.go)
+
+	// REGISTRATION_LIMIT: new organizations per client address in one
+	// rate-limit window; 0 = no limit.
+	registrationLimit int
 
 	captcha *turnstile // Cloudflare Turnstile on the public forms; nil = off
 	sso     *sso       // single sign-on providers (sso.go); nil = none configured
@@ -50,7 +54,25 @@ func newApp(db *pgxpool.Pool, pm *proberMgr) *App {
 		sealer: s, appURL: appURL, telegramAPI: "https://api.telegram.org",
 		retryDelay: 5 * time.Second, testMode: parseBoolEnv(os.Getenv("TEST_INSTANCE")),
 		captcha: turnstileFromEnv(), sso: ssoFromEnv(appURL),
-		privateTargets: parseBoolEnv(os.Getenv("NOTIFY_PRIVATE_TARGETS")), tracer: tracerFromEnv()}
+		privateTargets: parseBoolEnv(os.Getenv("NOTIFY_PRIVATE_TARGETS")), tracer: tracerFromEnv(),
+		registrationLimit: registrationLimitFromEnv()}
+}
+
+const defaultRegistrationLimit = 10
+
+// registrationLimitFromEnv reads REGISTRATION_LIMIT: a number of new
+// organizations per client address and window, 0 for no limit.
+func registrationLimitFromEnv() int {
+	v := strings.TrimSpace(os.Getenv("REGISTRATION_LIMIT"))
+	if v == "" {
+		return defaultRegistrationLimit
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 0 {
+		log.Printf("REGISTRATION_LIMIT: ignoring %q (not a number of 0 or more), using %d", v, defaultRegistrationLimit)
+		return defaultRegistrationLimit
+	}
+	return n
 }
 
 // parseTrustedProxies reads a comma-separated list of CIDRs or addresses.
@@ -181,8 +203,8 @@ const (
 // list from the query string; anything else falls back to the bounds.
 func pageParams(r *http.Request) (limit, offset int) {
 	q := r.URL.Query()
-	limit = int(min(max(parseUnix(q.Get("limit"), pageSizeDefault), 1), pageSizeMax))
-	offset = int(min(max(parseUnix(q.Get("offset"), 0), 0), 1<<31-1))
+	limit = int(min(max(parseInt64(q.Get("limit"), pageSizeDefault), 1), pageSizeMax))
+	offset = int(min(max(parseInt64(q.Get("offset"), 0), 0), 1<<31-1))
 	return limit, offset
 }
 
@@ -284,6 +306,10 @@ func (a *App) securityHeaders(h http.Handler) http.Handler {
 		hd.Set("Cross-Origin-Opener-Policy", "same-origin")
 		hd.Set("Cross-Origin-Embedder-Policy", "require-corp")
 		hd.Set("Cross-Origin-Resource-Policy", "same-origin")
+		// A browser that reached this host over TLS keeps to it.
+		if a.isHTTPS(r) {
+			hd.Set("Strict-Transport-Security", "max-age=31536000")
+		}
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			hd.Set("Cache-Control", "no-store")
 		}
@@ -312,7 +338,7 @@ func (a *App) authed(h http.HandlerFunc) http.HandlerFunc {
 			FROM sessions s
 			JOIN users u ON u.id = s.user_id
 			JOIN organizations o ON o.id = u.org_id
-			WHERE s.token = $1 AND s.expires_at > now() AND NOT u.disabled AND NOT o.disabled`, c.Value).
+			WHERE s.token = $1 AND s.expires_at > now() AND NOT u.disabled AND NOT o.disabled`, sessionKey(c.Value)).
 			Scan(&u.ID, &u.OrgID, &u.Email, &u.Role, &u.Superadmin)
 		if err != nil {
 			clearSessionCookie(w, a.isHTTPS(r))

@@ -3,6 +3,7 @@ import { h, clear, toast, modal, confirmDialog, isWide, setWide, chartStyle, set
 import { buildChartCard } from "../chart.js";
 import { hostMenu, findNode } from "./hostmenu.js";
 import { openTraces } from "./trace.js";
+import { openReport } from "./report.js";
 
 function toLocalInput(unix) { const d = new Date(unix * 1000), p = (n) => String(n).padStart(2, "0"); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`; }
 function fromLocalInput(v) { if (!v) return null; const t = new Date(v).getTime(); return isNaN(t) ? null : Math.floor(t / 1000); }
@@ -48,6 +49,10 @@ export function renderDashboard(mount, ctx) {
   const routeBtn = pill("Route", false, () => { const n = selectedId ? findNode(tree, selectedId) : null; if (n && n.kind === "host") openTraces(n); });
   routeBtn.hidden = true;
   routeBtn.title = "Which routers answer on the way to this host";
+  // a report of the selected host, for the period shown if it is a custom one
+  const reportBtn = pill("Report", false, () => { const n = selectedId ? findNode(tree, selectedId) : null; if (n && n.kind === "host") openReport(n, customRange, ctx.navigate); });
+  reportBtn.hidden = true;
+  reportBtn.title = "What happened to this host over a period you choose";
 
   // custom from-to range
   const fromIn = h("input", { type: "datetime-local" });
@@ -70,12 +75,12 @@ export function renderDashboard(mount, ctx) {
   });
   const customWrap = h("div.range-wrap", customBtn, pop);
 
-  const chartsHost = h("div.charts", h("div.placeholder", h("div.big", "Select a host or folder"), "Pick a node from the tree to see its smoke graph."));
+  const chartsHost = h("div.charts", h("div.placeholder", h("div.big", "Select a host or folder"), "Pick one from the tree to see its smoke graph."));
   const chartsCol = h("div",
     h("div.toolbar",
       h("div.tb-group", rangeSeg, customWrap),
       h("div.tb-spacer"),
-      h("div.tb-group", routeBtn, liveToggle, wideToggle, styleToggle)),
+      h("div.tb-group", reportBtn, routeBtn, liveToggle, wideToggle, styleToggle)),
     h("div.tb-hint", "drag to zoom · double-click resets · click a host title to open it"),
     chartsHost,
   );
@@ -140,9 +145,9 @@ export function renderDashboard(mount, ctx) {
     destroyCharts();
     clear(chartsHost);
     const node = selectedId ? findNode(tree, selectedId) : null;
-    routeBtn.hidden = !node || node.kind !== "host";
+    routeBtn.hidden = reportBtn.hidden = !node || node.kind !== "host";
     if (!node) {
-      chartsHost.append(h("div.placeholder", h("div.big", "Select a host or folder"), "Pick a node from the tree to see its smoke graph."));
+      chartsHost.append(h("div.placeholder", h("div.big", "Select a host or folder"), "Pick one from the tree to see its smoke graph."));
       return;
     }
     if (node.kind === "host") {
@@ -237,8 +242,8 @@ export function renderDashboard(mount, ctx) {
       hostFields,
       err,
     ];
-    const m = modal(editing ? "Edit " + curKind : "Add node",
-      editing ? null : "New node will be added " + (parentId ? "inside the selected folder." : "at the top level."),
+    const m = modal(editing ? "Edit " + curKind : "Add host or folder",
+      editing ? null : "It will be added " + (parentId ? "inside the selected folder." : "at the top level."),
       body,
       [
         h("button.btn.ghost", { onclick: () => m.close() }, "Cancel"),

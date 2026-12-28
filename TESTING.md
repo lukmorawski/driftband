@@ -1,8 +1,8 @@
 # Testing
 
-Driftband is tested on four layers. All of them run from Docker; nothing
-else is installed on the machine. One command runs everything and writes a
-report:
+Driftband is tested on four layers. The tools run from Docker; apart from
+Docker the machine needs python3 and git, which put the reports together.
+One command runs everything and writes a report:
 
 ```bash
 scripts/test-all.sh
@@ -66,10 +66,10 @@ context and a host name of two labels, so the stack also answers to
 tests use that address with Chromium's virtual authenticators. Single
 sign-on is tested against a stand-in provider (`tests/e2e/idp`, started
 with the stack) in the role of Microsoft Entra ID; the application is told
-to trust its certificate. The stack is
-seeded with a platform administrator and an organization for the scanner;
-their credentials are written to `DIR/stack.env` (mode 600) and passed to
-the tools. The stack is removed after the run (`scripts/test-stack.sh down`).
+to trust its certificate. The stack is seeded with a platform
+administrator and an organization for the scanner; their credentials are
+written to `DIR/stack.env` (mode 600) and passed to the tools. The stack is
+removed after the run (`scripts/test-stack.sh down`).
 
 To test an image you built yourself, name it in `TEST_IMAGE` and set
 `TEST_BUILD=no`. `E2E_EXTRA_SPECS` names a directory with additional
@@ -97,7 +97,15 @@ it to new organizations for a moment), so it runs in a project of its own
 after all other specs have finished.
 The Playwright version is pinned in `tests/e2e/package.json`; the matching
 browser image is picked from it. To upgrade, change the version there and
-run the frontend layer once (the lock file is updated in place).
+write the lock file with the image of the new version:
+
+```bash
+docker run --rm -v "$PWD/tests/e2e:/e2e" -w /e2e mcr.microsoft.com/playwright:vX.Y.Z-noble \
+  npm install --package-lock-only --ignore-scripts
+```
+
+The scanners (Trivy, gitleaks, OWASP ZAP, gosec, govulncheck) run at the
+versions named in `scripts/tools.sh`, images by tag and digest.
 
 ## Coverage of the OWASP Top 10 (2021)
 
@@ -105,14 +113,14 @@ run the frontend layer once (the lock file is updated in place).
 |---|---|
 | A01 Broken access control | `TestRoleEnforcement`, `TestTenantIsolation`, `TestAuditLogIsReadOnlyAndScoped`, `TestSuperadminFlagNotSelfAssignable`, `TestTeamSignInDetails`, `TestRegistrationCanBeClosed` and the admin tests (backend); "tenants and roles are enforced", "a member only reads" and the admin flows (browser); ZAP, signed in |
 | A02 Cryptographic failures | `TestPasswordsStoredAsArgon2id`, `TestChannelSecretsNeverExposed`, `TestChannelsSealedWithSalt`, `TestTotpSecretSealed`, `TestSealedRecords` (AES-256-GCM at rest, per-record salt), `TestSessionCookieFlags`, `TestSessionTokens`; "the session cookie is HttpOnly, SameSite" and "a channel keeps its secret" (browser) |
-| A03 Injection | `TestInjectionAndMalformedInput`, `TestHostAddressValidation` (fping arguments), `TestImportRejectsNonConfigFiles`, `TestMassAssignmentRejected`; "stored script payloads render as text", "every view loads without CSP violations" (browser); ZAP passive and active rules (XSS, SQL, command, path) |
-| A04 Insecure design | `TestAvatarUpload`, `TestAvatarParsersOnGarbage` (file type, size and pixel limits, decompression bombs), `TestLoginRateLimited`, `TestPasswordConfirmationRateLimited`, `TestLoginDoesNotRevealAccounts`, `TestTurnstile` (no password is checked before the challenge is passed), limits and profile rules, alert evaluator tests (no false positives, flap suppression); "ten wrong passwords lock the account" (browser) |
+| A03 Injection | `TestInjectionAndMalformedInput`, `TestHostReport` (stored text in the report document), `TestHostAddressValidation` (fping arguments), `TestImportRejectsNonConfigFiles`, `TestMassAssignmentRejected`; "stored script payloads in names and descriptions render as text", "every view loads without CSP violations" (browser); ZAP passive and active rules (XSS, SQL, command, path) |
+| A04 Insecure design | `TestAvatarUpload`, `TestAvatarParsersOnGarbage` (file type, size and pixel limits, decompression bombs), `TestLoginRateLimited`, `TestPasswordConfirmationRateLimited`, `TestLoginDoesNotRevealAccounts`, `TestRegistrationRateLimited`, `TestChannelTestBudget`, `TestHostReportBudget`, `TestTurnstile` (no password is checked before the challenge is passed), limits and profile rules, alert evaluator tests (no false positives, flap suppression); "ten wrong passwords lock the account" (browser) |
 | A05 Security misconfiguration | `TestSecurityHeaders`, `TestStaticFilesConfined`, `TestClientIPNotSpoofable`, `TestHealth`; "security headers", "the application cannot be framed", "cross-site requests cannot act on the session" (browser); Trivy misconfiguration rules for the Dockerfile and compose; the hardened container runs the browser tests; ZAP header rules |
-| A06 Vulnerable and outdated components | govulncheck (Go modules in the binary's call graph), Trivy (image packages and modules), the pinned base images |
-| A07 Identification and authentication failures | `TestTwoFactor`, `TestSecurityKeyAsSecondFactor`, `TestPasskeyEnrollmentRules`, `TestSessionTokens`, `TestPasswordChange`, `TestEmailChange`, `TestInvites`, `TestUserRemovalRules`, `TestAdminBlockUser`, the single sign-on tests (`TestSSOTokenIsVerified`, `TestSSONeverMatchesByEmail`, `TestSSOFlowIsBoundToItsBrowser`, `TestSSOCodeIsProtected`, `TestSSOKeepsTheSecondFactor`); the authentication and team flows, "security key" and "passkey" with virtual authenticators, single sign-on against a stand-in provider (browser) |
+| A06 Vulnerable and outdated components | govulncheck (Go modules in the binary's call graph), Trivy (image packages and modules), base images of a fixed release line rebuilt with their current packages |
+| A07 Identification and authentication failures | `TestTwoFactor`, `TestSecurityKeyAsSecondFactor`, `TestPasskeyEnrolmentRules`, `TestSessionTokens`, `TestPasswordChange`, `TestEmailChange`, `TestInvites`, `TestUserRemovalRules`, `TestAdminBlockUser`, the single sign-on tests (`TestSSOTokenIsVerified`, `TestSSONeverMatchesByEmail`, `TestSSOFlowIsBoundToItsBrowser`, `TestSSOCodeIsProtected`, `TestSSOKeepsTheSecondFactor`); the authentication and team flows, "security key" and "passkey" with virtual authenticators, single sign-on against a stand-in provider (browser) |
 | A08 Software and data integrity failures | gitleaks and Trivy secret scanning; no third-party scripts in the application (browser); import validation; the release workflow attaches an SBOM and provenance |
-| A09 Security logging and monitoring failures | `TestEveryChangeIsAudited` (every state change, with user and client IP), `TestAdminViewsAndGlobalAudit`; "retention, usage and the audit log" and the tenant view of admin actions (browser) |
-| A10 Server-side request forgery | `TestWebhookSSRFBlocked`, `TestChannelValidation`, `TestZabbixPrivateTargets` (HTTPS, public addresses unless the operator allows private ones, re-checked on connect), `TestSSODiscoveryIsChecked` |
+| A09 Security logging and monitoring failures | `TestEveryChangeIsAudited` (every state change, with user and client IP), `TestAdminViewsAndGlobalAudit`, `TestRequestLogLeavesOutQuery`; "retention, usage and the audit log" and the tenant view of admin actions (browser) |
+| A10 Server-side request forgery | `TestWebhookSSRFBlocked`, `TestMailServerPrivateTargets`, `TestMailErrorsAreNotBanners`, `TestChannelValidation`, `TestZabbixPrivateTargets` (HTTPS, public addresses unless the operator allows private ones, checked again before the connection is made), `TestSSODiscoveryIsChecked` |
 
 ## Every change extends the suite
 

@@ -126,7 +126,7 @@ func (a *App) apiRoutes() []apiRoute {
 		{"POST /api/auth/register-org", true, a.handleRegisterOrg, false},
 		{"POST /api/auth/login", true, a.handleLogin, false},
 		{"POST /api/auth/accept-invite", true, a.handleAcceptInvite, false},
-		{"GET /api/auth/invite-info", true, a.handleInviteInfo, false},
+		{"POST /api/auth/invite-info", true, a.handleInviteInfo, false},
 		{"GET /api/auth/config", true, a.handleAuthConfig, false},
 		{"GET /api/health", true, a.handleHealth, false},
 		{"GET /api/auth/sso/{provider}/start", true, a.handleSSOStart, false},
@@ -155,7 +155,7 @@ func (a *App) apiRoutes() []apiRoute {
 		{"DELETE /api/users/{id}", false, a.handleRemoveUser, false},
 		{"POST /api/invites", false, a.handleCreateInvite, false},
 		{"GET /api/invites", false, a.handleListInvites, false},
-		{"DELETE /api/invites/{token}", false, a.handleRevokeInvite, false},
+		{"DELETE /api/invites/{id}", false, a.handleRevokeInvite, false},
 		{"GET /api/profiles", false, a.handleListProfiles, false},
 		{"POST /api/profiles", false, a.handleCreateProfile, false},
 		{"PATCH /api/profiles/{id}", false, a.handleUpdateProfile, false},
@@ -173,7 +173,8 @@ func (a *App) apiRoutes() []apiRoute {
 		{"POST /api/settings/retention", false, a.handleSetRetention, false},
 		{"PATCH /api/users/{id}/role", false, a.handleChangeRole, false},
 
-		// notifications (reading: any member; changes: owners and admins)
+		// notifications (reading: any member; channels, rules and maintenance
+		// windows: owners and admins; acknowledging and tracing: any member)
 		{"GET /api/notify/channels", false, a.handleListChannels, false},
 		{"POST /api/notify/channels", false, a.handleCreateChannel, false},
 		{"PATCH /api/notify/channels/{id}", false, a.handleUpdateChannel, false},
@@ -192,6 +193,7 @@ func (a *App) apiRoutes() []apiRoute {
 		{"DELETE /api/notify/alerts/{rule}/{host}/ack", false, a.handleUnackAlert, false},
 		{"GET /api/nodes/{id}/traces", false, a.handleListTraces, false},
 		{"POST /api/nodes/{id}/trace", false, a.handleTraceNow, false},
+		{"POST /api/nodes/{id}/report", false, a.handleHostReport, false},
 
 		// platform administration
 		{"GET /api/admin/orgs", false, a.handleAdminOrgs, true},
@@ -346,14 +348,15 @@ func spaHandler(dir string) http.HandlerFunc {
 		// (scripts/web-version.sh): such URLs change with the content, so they
 		// are cached for a year. Everything else (the page itself, unstamped
 		// files during development) is cached for a minute.
-		if r.URL.Query().Get("v") != "" {
-			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-		} else {
-			w.Header().Set("Cache-Control", "public, max-age=60")
-		}
+		// The stamp counts only on a file that exists: the page served in
+		// place of an unknown path must not be kept for a year.
+		w.Header().Set("Cache-Control", "public, max-age=60")
 		if r.URL.Path != "/" {
 			p := filepath.Join(dir, filepath.Clean(r.URL.Path))
 			if st, err := os.Stat(p); err == nil && !st.IsDir() {
+				if r.URL.Query().Get("v") != "" && p != index {
+					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+				}
 				fs.ServeHTTP(w, r)
 				return
 			}
@@ -364,9 +367,11 @@ func spaHandler(dir string) http.HandlerFunc {
 
 func logRequests(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// health checks arrive every few seconds and are not worth a line each
+		// health checks arrive every few seconds and are not worth a line each;
+		// the query string is left out, it is where a value not meant for a
+		// log would be
 		if strings.HasPrefix(r.URL.Path, "/api") && r.URL.Path != "/api/health" {
-			log.Printf("%s %s", r.Method, r.URL.RequestURI())
+			log.Printf("%s %s", r.Method, r.URL.Path)
 		}
 		h.ServeHTTP(w, r)
 	})

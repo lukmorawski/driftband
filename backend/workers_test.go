@@ -85,10 +85,8 @@ func TestProberManagerFollowsHosts(t *testing.T) {
 		t.Errorf("host signature %q", h.sig)
 	}
 	select {
-	case s := <-started:
-		if s.id != o.HostID && s.host != "192.0.2.1" {
-			// other tests' hosts are probed too; only ours is checked
-		}
+	case <-started:
+		// other tests' hosts are probed too: any start shows the worker runs
 	case <-time.After(2 * time.Second):
 		t.Fatal("prober goroutine not started")
 	}

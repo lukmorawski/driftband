@@ -1,21 +1,23 @@
 # gitleaks configuration for scripts/test-supply-chain.sh.
-# The default rules apply; the allowlists below name the known false
-# positives. Add an entry only with the reason next to it.
+# The default rules apply to every file, the tests included. The one
+# allowlist below names the known false positives; add an entry only with
+# the reason next to it.
 
 title = "Driftband"
 
 [extend]
 useDefault = true
 
-# Passwords and tokens that the Go test suite uses as fixtures (for example
-# "Changed-pass-123" or the Telegram bot token format). They are not
-# credentials for anything.
+# The test suites sign in with passwords they make up themselves, written
+# as <Word>-pass-<digits> (for example "Wrong-pass-123"), for accounts that
+# exist only in a throwaway database. A value of exactly that form is not
+# reported; anything else is, wherever it stands.
 [[allowlists]]
-description = "test fixtures in the backend test suite"
-paths = ['''^backend/.*_test\.go$''']
+description = "made-up passwords of the test suites"
+regexes = ['''^[A-Z][a-z]+-pass-[0-9]{3,4}$''']
 
-# The browser tests generate throwaway accounts; the Telegram token there is
-# the documented example format.
+# Until 0.3.1 the tests used a placeholder for a Zabbix API token: the hex
+# digits in order, four times. It is in the history and opens nothing.
 [[allowlists]]
-description = "browser test fixtures"
-paths = ['''^tests/e2e/.*\.js$''']
+description = "placeholder API token in the history of the tests"
+regexes = ['''^(0123456789abcdef){4}$''']

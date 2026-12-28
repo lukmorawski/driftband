@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS users (
 -- Columns added by later schema versions (idempotent).
 ALTER TABLE users ADD COLUMN IF NOT EXISTS first_name     TEXT NOT NULL DEFAULT '';
 ALTER TABLE users ADD COLUMN IF NOT EXISTS last_name      TEXT NOT NULL DEFAULT '';
-ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_secret    TEXT;              -- sealed ("enc:" + base64, see totp.go); set during 2FA enrollment
+ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_secret    TEXT;              -- sealed ("enc:" + base64, see totp.go); set during 2FA enrolment
 ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_enabled   BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_last_step BIGINT NOT NULL DEFAULT 0;  -- last accepted TOTP step (replay guard)
 -- Platform administration. is_superadmin is granted only directly in the
@@ -73,7 +73,7 @@ CREATE TABLE IF NOT EXISTS user_identities (
   UNIQUE (user_id, provider)
 );
 
--- Pending WebAuthn ceremonies (enrollment or sign-in): the challenge issued
+-- Pending WebAuthn ceremonies (enrolment or sign-in): the challenge issued
 -- to one user, valid for a few minutes and usable once.
 CREATE TABLE IF NOT EXISTS webauthn_challenges (
   token      TEXT PRIMARY KEY,
@@ -95,12 +95,18 @@ CREATE TABLE IF NOT EXISTS user_avatars (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- token is the SHA-256 (hex) of the session token in the cookie, never the
+-- token itself (auth.go: sessionKey).
 CREATE TABLE IF NOT EXISTS sessions (
   token      TEXT PRIMARY KEY,
   user_id    BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   expires_at TIMESTAMPTZ NOT NULL
 );
+-- A row whose token is 43 characters long holds the token itself, the
+-- format before digests: it is converted once and the session stays
+-- signed in.
+UPDATE sessions SET token = encode(sha256(convert_to(token, 'UTF8')), 'hex') WHERE length(token) = 43;
 
 CREATE TABLE IF NOT EXISTS invites (
   token      TEXT PRIMARY KEY,
@@ -111,6 +117,10 @@ CREATE TABLE IF NOT EXISTS invites (
   expires_at TIMESTAMPTZ NOT NULL,
   used_at    TIMESTAMPTZ
 );
+-- The number an invitation is listed and revoked by; the token is the
+-- credential in the link and is not used to address the row.
+ALTER TABLE invites ADD COLUMN IF NOT EXISTS id BIGSERIAL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_invites_id ON invites(id);
 
 CREATE TABLE IF NOT EXISTS probe_profiles (
   id          BIGSERIAL PRIMARY KEY,
@@ -148,8 +158,8 @@ CREATE TABLE IF NOT EXISTS samples (
   rtts    DOUBLE PRECISION[] NOT NULL,
   PRIMARY KEY (host_id, ts)
 );
--- Every read is per host and the primary key serves both scan directions,
--- so the old (host_id, ts DESC) index only cost space and write time.
+-- Every read is per host and the primary key serves both scan directions:
+-- a separate (host_id, ts DESC) index is not kept.
 DROP INDEX IF EXISTS idx_samples_host_ts;
 
 -- Pre-aggregated samples for long windows (SmokePing RRA style), maintained by
@@ -231,9 +241,9 @@ CREATE TABLE IF NOT EXISTS app_settings (
 -- Where alerts are delivered. secret holds the channel's settings and
 -- secrets (addresses, accounts, recipients, tokens, webhook URLs, passwords)
 -- as sealed JSON: AES-256-GCM under a key derived from the master key and a
--- per-row salt. Only the name and kind are in clear. Rows written before
--- enc_version 2 (settings in config, unsalted secrets) are re-sealed at
--- startup; config is empty afterwards.
+-- per-row salt. Only the name and kind are in clear. enc_version names the
+-- format of the row: 2 is the one described here, and a row with a lower
+-- number is brought to it at startup; config is empty afterwards.
 CREATE TABLE IF NOT EXISTS notify_channels (
   id         BIGSERIAL PRIMARY KEY,
   org_id     BIGINT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,

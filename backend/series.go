@@ -76,9 +76,9 @@ func (a *App) handleSeries(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now().Unix()
-	from := parseUnix(q.Get("from"), now-86400)
-	to := min(parseUnix(q.Get("to"), now), now)
-	points := min(max(parseUnix(q.Get("points"), defaultPoints), 50), maxPoints)
+	from := parseInt64(q.Get("from"), now-86400)
+	to := min(parseInt64(q.Get("to"), now), now)
+	points := min(max(parseInt64(q.Get("points"), defaultPoints), 50), maxPoints)
 	ctx := r.Context()
 
 	// Confirm the host belongs to the caller's org; fetch its probe interval
@@ -110,7 +110,7 @@ func (a *App) handleSeries(w http.ResponseWriter, r *http.Request) {
 
 	var step, res int64
 	if s := q.Get("step"); s != "" {
-		step = max(parseUnix(s, 0), 0)
+		step = max(parseInt64(s, 0), 0)
 		for _, t := range rollupTiers {
 			if step >= t && step%t == 0 {
 				res = t
@@ -120,7 +120,7 @@ func (a *App) handleSeries(w http.ResponseWriter, r *http.Request) {
 		step, res = pickStep(to-from, points, interval)
 	}
 	key := func(ts int64) int64 { return alignDown(ts, step) }
-	since := key(max(parseUnix(q.Get("since"), from), from))
+	since := key(max(parseInt64(q.Get("since"), from), from))
 	resp.Step, resp.Since = step, since
 
 	var st statAcc
@@ -401,7 +401,9 @@ func (a *App) handleStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-func parseUnix(s string, def int64) int64 {
+// parseInt64 reads a whole number from a query parameter, def when it is
+// missing or not a number.
+func parseInt64(s string, def int64) int64 {
 	if v, err := strconv.ParseInt(s, 10, 64); err == nil {
 		return v
 	}

@@ -9,12 +9,15 @@ package main
 // have their own tests below.
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"regexp"
 	"sort"
 	"strings"
@@ -37,6 +40,9 @@ type routeSpec struct {
 	// idor: the path addresses an object of org o; another tenant must get
 	// 404 and the object must survive.
 	idor bool
+	// reads marks a route that is not a GET and still changes nothing: its
+	// input is a credential, which belongs in the body, not in the address.
+	reads bool
 }
 
 func pathf(f string, v ...any) string { return fmt.Sprintf(f, v...) }
@@ -54,9 +60,9 @@ var securityMatrix = map[string]routeSpec{
 		call: func(e *env, o *org, a *actor) (string, any) {
 			return "/api/auth/accept-invite", map[string]any{"token": o.InviteToken, "email": uniqueEmail("join"), "password": "Joiner-pass-1234"}
 		}},
-	"GET /api/auth/invite-info": {minRole: "public",
+	"POST /api/auth/invite-info": {minRole: "public", reads: true,
 		call: func(e *env, o *org, a *actor) (string, any) {
-			return "/api/auth/invite-info?token=" + o.InviteToken, nil
+			return "/api/auth/invite-info", map[string]any{"token": o.InviteToken}
 		}},
 	"GET /api/auth/config": {minRole: "public",
 		call: func(e *env, o *org, a *actor) (string, any) { return "/api/auth/config", nil }},
@@ -168,19 +174,19 @@ var securityMatrix = map[string]routeSpec{
 		call: func(e *env, o *org, a *actor) (string, any) { return "/api/invites", map[string]any{"role": "member"} }},
 	"GET /api/invites": {minRole: "admin",
 		call: func(e *env, o *org, a *actor) (string, any) { return "/api/invites", nil }},
-	"DELETE /api/invites/{token}": {minRole: "admin", audit: "invite.revoke", idor: true,
-		call: func(e *env, o *org, a *actor) (string, any) { return "/api/invites/" + o.InviteToken, nil }},
+	"DELETE /api/invites/{id}": {minRole: "admin", audit: "invite.revoke", idor: true,
+		call: func(e *env, o *org, a *actor) (string, any) { return pathf("/api/invites/%d", o.InviteID), nil }},
 	"GET /api/profiles": {minRole: "member",
 		call: func(e *env, o *org, a *actor) (string, any) { return "/api/profiles", nil }},
-	"POST /api/profiles": {minRole: "member", audit: "profile.create",
+	"POST /api/profiles": {minRole: "admin", audit: "profile.create",
 		call: func(e *env, o *org, a *actor) (string, any) {
 			return "/api/profiles", map[string]any{"name": "p2", "interval_s": 30, "ping_count": 10, "packet_size": 64}
 		}},
-	"PATCH /api/profiles/{id}": {minRole: "member", audit: "profile.update", idor: true,
+	"PATCH /api/profiles/{id}": {minRole: "admin", audit: "profile.update", idor: true,
 		call: func(e *env, o *org, a *actor) (string, any) {
 			return pathf("/api/profiles/%d", o.ProfileID), map[string]any{"name": "renamed", "interval_s": 30, "ping_count": 10, "packet_size": 64}
 		}},
-	"DELETE /api/profiles/{id}": {minRole: "member", audit: "profile.delete", idor: true,
+	"DELETE /api/profiles/{id}": {minRole: "admin", audit: "profile.delete", idor: true,
 		call: func(e *env, o *org, a *actor) (string, any) { return pathf("/api/profiles/%d", o.ProfileID), nil }},
 	"GET /api/tree": {minRole: "member",
 		call: func(e *env, o *org, a *actor) (string, any) { return "/api/tree", nil }},
@@ -209,7 +215,7 @@ var securityMatrix = map[string]routeSpec{
 		}},
 	"GET /api/status": {minRole: "member",
 		call: func(e *env, o *org, a *actor) (string, any) { return "/api/status", nil }},
-	"GET /api/audit": {minRole: "member",
+	"GET /api/audit": {minRole: "admin",
 		call: func(e *env, o *org, a *actor) (string, any) { return "/api/audit", nil }},
 	"POST /api/settings/retention": {minRole: "admin", audit: "org.retention_change",
 		call: func(e *env, o *org, a *actor) (string, any) {
@@ -281,6 +287,11 @@ var securityMatrix = map[string]routeSpec{
 		call: func(e *env, o *org, a *actor) (string, any) { return pathf("/api/nodes/%d/traces", o.HostID), nil }},
 	"POST /api/nodes/{id}/trace": {minRole: "member", audit: "host.trace", idor: true,
 		call: func(e *env, o *org, a *actor) (string, any) { return pathf("/api/nodes/%d/trace", o.HostID), nil }},
+	"POST /api/nodes/{id}/report": {minRole: "member", audit: "host.report", idor: true,
+		call: func(e *env, o *org, a *actor) (string, any) {
+			now := time.Now().Unix()
+			return pathf("/api/nodes/%d/report", o.HostID), map[string]any{"from": now - 1800, "to": now, "tz": "UTC"}
+		}},
 	"GET /api/notify/events": {minRole: "member",
 		call: func(e *env, o *org, a *actor) (string, any) { return "/api/notify/events", nil }},
 
@@ -387,7 +398,7 @@ func TestEveryRouteIsCovered(t *testing.T) {
 		if method(rt.pattern) == "GET" && spec.audit != "" {
 			t.Errorf("route %q: GET must not change state (it declares audit %q)", rt.pattern, spec.audit)
 		}
-		if method(rt.pattern) != "GET" && spec.audit == "" {
+		if method(rt.pattern) != "GET" && spec.audit == "" && !spec.reads {
 			t.Errorf("route %q changes state but declares no audit action", rt.pattern)
 		}
 	}
@@ -406,7 +417,7 @@ func TestUnauthenticatedRequestsRejected(t *testing.T) {
 	o := e.newOrg("unauth")
 	expired := &actor{Token: randomToken()}
 	_, _ = testDB.Exec(context.Background(),
-		`INSERT INTO sessions (token, user_id, expires_at) VALUES ($1, $2, now() - interval '1 minute')`, expired.Token, o.Owner.ID)
+		`INSERT INTO sessions (token, user_id, expires_at) VALUES ($1, $2, now() - interval '1 minute')`, sessionKey(expired.Token), o.Owner.ID)
 	forged := &actor{Token: "forged-" + randomToken()}
 	for _, p := range sortedPatterns() {
 		spec := securityMatrix[p]
@@ -632,6 +643,11 @@ func TestRegistrationValidation(t *testing.T) {
 		"short password": {"org_name": "x", "email": uniqueEmail("v"), "password": "short"},
 		"bad email":      {"org_name": "x", "email": "not-an-email", "password": "Long-enough-1"},
 		"no org name":    {"org_name": " ", "email": uniqueEmail("v"), "password": "Long-enough-1"},
+		"long org name":  {"org_name": strings.Repeat("n", maxOrgNameLen+1), "email": uniqueEmail("v"), "password": "Long-enough-1"},
+		"long email":     {"org_name": "x", "email": strings.Repeat("a", maxEmailLen) + "@sec.test", "password": "Long-enough-1"},
+		"control chars":  {"org_name": "x", "email": "a\x07b@sec.test", "password": "Long-enough-1"},
+		"space in email": {"org_name": "x", "email": "a b@sec.test", "password": "Long-enough-1"},
+		"long password":  {"org_name": "x", "email": uniqueEmail("v"), "password": strings.Repeat("p", 201)},
 	} {
 		if r := e.req(anon, "POST", "/api/auth/register-org", body); r.Status != 400 {
 			t.Errorf("%s: status %d, want 400", name, r.Status)
@@ -641,6 +657,51 @@ func TestRegistrationValidation(t *testing.T) {
 	if r := e.req(anon, "POST", "/api/auth/register-org",
 		map[string]any{"org_name": "x", "email": strings.ToUpper(o.Owner.Email), "password": "Long-enough-1"}); r.Status != 409 {
 		t.Errorf("duplicate email (case-insensitive): status %d, want 409", r.Status)
+	}
+}
+
+// New organizations from one address have a budget, and an attempt that
+// ends with "email already in use" spends it too: the form is no quick way
+// to learn who has an account.
+func TestRegistrationRateLimited(t *testing.T) {
+	e := newEnv(t)
+	e.app.registrationLimit = 3
+	o := e.registerOrg("reglimit")
+	reg := func(email string, hdrs ...string) int {
+		return e.req(anon, "POST", "/api/auth/register-org",
+			map[string]any{"org_name": "x", "email": email, "password": "Long-enough-1"}, hdrs...).Status
+	}
+	// one organization exists already (the owner above); a malformed
+	// request costs nothing
+	if s := reg("not-an-email"); s != 400 {
+		t.Fatalf("malformed: %d", s)
+	}
+	if s := reg(o.Email); s != 409 {
+		t.Fatalf("known email: %d, want 409", s)
+	}
+	if s := reg(uniqueEmail("rl")); s != 200 {
+		t.Fatalf("within the budget: %d", s)
+	}
+	t0 := dbNow(t)
+	for _, email := range []string{uniqueEmail("rl"), o.Email} {
+		if s := reg(email); s != http.StatusTooManyRequests {
+			t.Errorf("over the budget (%s): %d, want 429", email, s)
+		}
+	}
+	var n int
+	_ = testDB.QueryRow(context.Background(),
+		`SELECT count(*) FROM audit_log WHERE org_id IS NULL AND action = 'denied.org.create' AND created_at >= $1`, t0).Scan(&n)
+	if n == 0 {
+		t.Error("refused registrations are not in the system log")
+	}
+	// another address has its own budget
+	if s := reg(uniqueEmail("rl"), "X-Forwarded-For: 203.0.113.77"); s != 200 {
+		t.Errorf("another address: %d", s)
+	}
+	// 0 turns the limit off
+	e.app.registrationLimit = 0
+	if s := reg(uniqueEmail("rl")); s != 200 {
+		t.Errorf("limit off: %d", s)
 	}
 }
 
@@ -751,9 +812,18 @@ func TestSessionTokens(t *testing.T) {
 		t.Errorf("session token too short or odd alphabet: %q", t1)
 	}
 	var exp time.Time
-	_ = testDB.QueryRow(context.Background(), `SELECT expires_at FROM sessions WHERE token = $1`, t1).Scan(&exp)
+	_ = testDB.QueryRow(context.Background(), `SELECT expires_at FROM sessions WHERE token = $1`, sessionKey(t1)).Scan(&exp)
 	if d := time.Until(exp); d <= 0 || d > 31*24*time.Hour {
 		t.Errorf("session lifetime %v outside (0, 31d]", d)
+	}
+	// The table holds a digest: what is in the database is not a session.
+	var clear int
+	_ = testDB.QueryRow(context.Background(), `SELECT count(*) FROM sessions WHERE token IN ($1, $2)`, t1, t2).Scan(&clear)
+	if clear != 0 {
+		t.Error("session tokens are stored as they are")
+	}
+	if r := e.req(&actor{Token: sessionKey(t1)}, "GET", "/api/me", nil); r.Status != 401 {
+		t.Errorf("the stored value of a session works as a token: %d", r.Status)
 	}
 	s1 := &actor{Token: t1}
 	e.must(e.req(s1, "POST", "/api/auth/logout", nil), 200, "logout")
@@ -886,15 +956,23 @@ func TestInvites(t *testing.T) {
 	if len(o.InviteToken) < 43 {
 		t.Errorf("invite token too short: %q", o.InviteToken)
 	}
-	e.must(e.req(anon, "GET", "/api/auth/invite-info?token="+o.InviteToken, nil), 200, "invite info")
-	if r := e.req(anon, "GET", "/api/auth/invite-info?token=nope", nil); r.Status != 410 {
+	e.must(e.req(anon, "POST", "/api/auth/invite-info", map[string]any{"token": o.InviteToken}), 200, "invite info")
+	if r := e.req(anon, "POST", "/api/auth/invite-info", map[string]any{"token": "nope"}); r.Status != 410 {
 		t.Errorf("unknown token info: %d", r.Status)
+	}
+	// The token is a credential: no route takes it in the address.
+	if r := e.req(anon, "GET", "/api/auth/invite-info?token="+o.InviteToken, nil); r.Status == 200 {
+		t.Errorf("invite info answers a token in the query string: %d", r.Status)
+	}
+	if r := e.req(o.Owner, "DELETE", "/api/invites/"+o.InviteToken, nil); r.Status != 400 {
+		t.Errorf("revoking by token: %d, want 400", r.Status)
 	}
 
 	// Role escalation through the invite role is impossible.
-	r = e.must(e.req(o.Admin, "POST", "/api/invites", map[string]any{"role": "owner"}), 200, "owner invite")
-	if r.JSON["role"] != "member" {
-		t.Errorf("invite role 'owner' must be downgraded, got %v", r.JSON["role"])
+	for _, role := range []any{"owner", "superadmin", "", nil} {
+		if r := e.req(o.Admin, "POST", "/api/invites", map[string]any{"role": role}); r.Status != 400 {
+			t.Errorf("invite with role %v: %d, want 400", role, r.Status)
+		}
 	}
 
 	// Single use.
@@ -916,7 +994,7 @@ func TestInvites(t *testing.T) {
 	// Revoked.
 	r = e.must(e.req(o.Owner, "POST", "/api/invites", map[string]any{"role": "admin"}), 200, "invite")
 	tok = r.JSON["token"].(string)
-	e.must(e.req(o.Admin, "DELETE", "/api/invites/"+tok, nil), 200, "revoke")
+	e.must(e.req(o.Admin, "DELETE", pathf("/api/invites/%d", int64(r.JSON["id"].(float64))), nil), 200, "revoke")
 	if r := e.req(anon, "POST", "/api/auth/accept-invite", map[string]any{"token": tok, "email": uniqueEmail("j4"), "password": "Joiner-pass-1234"}); r.Status != 410 {
 		t.Errorf("revoked invite accepted: %d", r.Status)
 	}
@@ -929,6 +1007,24 @@ func TestUserRemovalRules(t *testing.T) {
 	if r := e.req(o.Admin, "DELETE", pathf("/api/users/%d", admin2.ID), nil); r.Status != 403 {
 		t.Errorf("admin removing admin: %d", r.Status)
 	}
+	// ... and not in two steps either: an admin does not demote an admin.
+	t0 := dbNow(t)
+	if r := e.req(o.Admin, "PATCH", pathf("/api/users/%d/role", admin2.ID), map[string]any{"role": "member"}); r.Status != 403 {
+		t.Errorf("admin demoting admin: %d, want 403", r.Status)
+	}
+	if !auditHas(t, o.Owner.OrgID, o.Admin.Email, "denied.user.role_change", t0) {
+		t.Error("refused demotion not audited")
+	}
+	var role string
+	_ = testDB.QueryRow(context.Background(), `SELECT role FROM users WHERE id = $1`, admin2.ID).Scan(&role)
+	if role != "admin" {
+		t.Errorf("the other admin is now %q", role)
+	}
+	if r := e.req(o.Admin, "DELETE", pathf("/api/users/%d", admin2.ID), nil); r.Status != 403 {
+		t.Errorf("admin removing admin after the attempt: %d", r.Status)
+	}
+	e.must(e.req(o.Owner, "PATCH", pathf("/api/users/%d/role", admin2.ID), map[string]any{"role": "member"}), 200, "owner demotes an admin")
+	e.must(e.req(o.Owner, "PATCH", pathf("/api/users/%d/role", admin2.ID), map[string]any{"role": "admin"}), 200, "owner promotes again")
 	if r := e.req(o.Admin, "DELETE", pathf("/api/users/%d", o.Owner.ID), nil); r.Status != 403 {
 		t.Errorf("admin removing owner: %d", r.Status)
 	}
@@ -956,7 +1052,7 @@ func TestMassAssignmentRejected(t *testing.T) {
 		{"POST", "/api/account/name", map[string]any{"first_name": "x", "role": "owner"}},
 	}
 	for _, c := range cases {
-		if r := e.req(o.Member, c.method, c.path, c.body); r.Status != 400 {
+		if r := e.req(o.Admin, c.method, c.path, c.body); r.Status != 400 {
 			t.Errorf("%s %s with extra privileged field: %d, want 400", c.method, c.path, r.Status)
 		}
 	}
@@ -1087,6 +1183,16 @@ func TestSecurityHeaders(t *testing.T) {
 	if cc := e.req(o.Member, "GET", "/api/me", nil).Header.Get("Cache-Control"); cc != "no-store" {
 		t.Errorf("API responses must not be cached: %q", cc)
 	}
+	// Strict-Transport-Security goes out when the client came over TLS
+	// (here: as a trusted proxy reports it), and only then.
+	for _, path := range []string{"/api/me", "/"} {
+		if got := e.req(o.Member, "GET", path, nil, "X-Forwarded-Proto: https").Header.Get("Strict-Transport-Security"); got != "max-age=31536000" {
+			t.Errorf("%s over TLS: Strict-Transport-Security = %q", path, got)
+		}
+		if got := e.req(o.Member, "GET", path, nil).Header.Get("Strict-Transport-Security"); got != "" {
+			t.Errorf("%s over plain HTTP: Strict-Transport-Security = %q", path, got)
+		}
+	}
 }
 
 // Stamped asset URLs (?v=<content hash>, set by the image build) are
@@ -1100,15 +1206,41 @@ func TestStaticCaching(t *testing.T) {
 		"/app.js":              "public, max-age=60",
 		"/":                    "public, max-age=60",
 		"/some/client/route":   "public, max-age=60",
+		"/some/route?v=1":      "public, max-age=60",
+		"/?v=1":                "public, max-age=60",
 		"/api/me":              "no-store",
 	} {
 		if got := e.must(e.req(o.Member, "GET", path, nil), 200, path).Header.Get("Cache-Control"); got != want {
 			t.Errorf("%s: Cache-Control %q, want %q", path, got, want)
 		}
 	}
-	// a stamp must not be a way to cache a missing file or an API path
+	// a stamp must not be a way to cache a missing file, the page or an API path
 	if r := e.req(o.Member, "GET", "/api/nope?v=1", nil); r.Status != 404 || r.Header.Get("Cache-Control") != "no-store" {
 		t.Errorf("stamped API path: %d %q", r.Status, r.Header.Get("Cache-Control"))
+	}
+	if cc := e.req(o.Member, "GET", "/index.html?v=1", nil).Header.Get("Cache-Control"); cc != "public, max-age=60" {
+		t.Errorf("stamped page: %q", cc)
+	}
+}
+
+// The request log names the route, never the query string: that is where a
+// value not meant for a log would be.
+func TestRequestLogLeavesOutQuery(t *testing.T) {
+	e := newEnv(t)
+	o := e.newOrg("reqlog")
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	defer log.SetOutput(os.Stderr)
+	e.req(o.Owner, "GET", "/api/tree?marker=in-the-query-4711", nil)
+	e.req(anon, "GET", "/api/auth/invite-info?token="+o.InviteToken, nil)
+	e.req(anon, "POST", "/api/auth/invite-info", map[string]any{"token": o.InviteToken})
+	e.req(o.Owner, "DELETE", pathf("/api/invites/%d", o.InviteID), nil)
+	out := buf.String()
+	if !strings.Contains(out, "GET /api/tree") || !strings.Contains(out, "POST /api/auth/invite-info") {
+		t.Errorf("requests are not logged:\n%s", out)
+	}
+	if strings.Contains(out, "in-the-query-4711") || strings.Contains(out, o.InviteToken) {
+		t.Errorf("the log holds a query string or an invite token:\n%s", out)
 	}
 }
 
@@ -1194,7 +1326,11 @@ func TestAuditLogIsReadOnlyAndScoped(t *testing.T) {
 			t.Errorf("%s /api/audit: %d, want 404/405", m, r.Status)
 		}
 	}
-	r := e.must(e.req(o.Member, "GET", "/api/audit?limit=200", nil), 200, "audit")
+	// Everyone's sign-ins and addresses are in it: not for members.
+	if r := e.req(o.Member, "GET", "/api/audit?limit=200", nil); r.Status != 403 || strings.Contains(string(r.Body), o.Owner.Email) {
+		t.Errorf("a member reads the audit log: %d", r.Status)
+	}
+	r := e.must(e.req(o.Admin, "GET", "/api/audit?limit=200", nil), 200, "audit")
 	if len(items(r)) == 0 {
 		t.Error("audit log empty for an org with activity")
 	}

@@ -64,8 +64,14 @@ func (a *App) auditSystemBy(ctx context.Context, u *currentUser, ip, action, det
 
 // handleAuditList returns one page of the organization's audit log, newest
 // first, with the total number of entries (limit and offset: pageParams).
+// The log holds everyone's sign-ins with their addresses, so it is for the
+// people who manage the organization.
 func (a *App) handleAuditList(w http.ResponseWriter, r *http.Request) {
 	u := userFrom(r)
+	if u.Role == "member" {
+		a.deny(w, r, "audit.list", "only owners and admins can read the audit log")
+		return
+	}
 	limit, offset := pageParams(r)
 	ctx := r.Context()
 	var total int

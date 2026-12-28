@@ -1,5 +1,5 @@
 #!/usr/bin/env sh
-# The whole test suite, run on request. Needs only Docker.
+# The whole test suite, run on request. Needs Docker, python3 and git.
 #
 #   scripts/test-all.sh                 # everything but the slow active scan
 #   scripts/test-all.sh --active        # with ZAP's active scan (adds 15-60 min)
@@ -10,6 +10,7 @@
 #   backend   gofmt, go vet, the Go test suite with coverage (security matrix
 #             included), gosec, govulncheck
 #   supply    trivy on the image and the repository, gitleaks on the history
+#             and the work tree
 #   frontend  Playwright: module tests in the browser, end-to-end flows,
 #             browser-side security checks
 #   owasp     OWASP ZAP baseline (crawl + passive rules), signed in; with

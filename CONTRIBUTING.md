@@ -4,10 +4,11 @@ Thanks for your interest. A few ground rules.
 
 ## License & sign-off (DCO)
 
-Driftband is licensed under **AGPL-3.0-or-later**. To keep the project's options
-open (including the possibility of offering commercial/dual licenses in the
-future), every contribution must be made under the
-**Developer Certificate of Origin** ([DCO 1.1](https://developercertificate.org/)).
+Driftband is licensed under **AGPL-3.0-or-later**, and contributions are
+accepted under the same license. Every contribution must be made under the
+**Developer Certificate of Origin** ([DCO 1.1](https://developercertificate.org/)),
+which states that you wrote the change or otherwise have the right to submit
+it.
 
 Sign off every commit:
 
@@ -63,5 +64,7 @@ commit that sets `VERSION` and moves the changelog entries under the new
 version, tagged `vX.Y.Z`. The tag starts the Release workflow
 (`.github/workflows/release.yml`): it runs the tests, builds the image for
 `linux/amd64` and `linux/arm64` with SBOM and provenance attestations,
-pushes it to Docker Hub as `X.Y.Z`, `X.Y` and `latest`, and updates the
-Docker Hub overview from `docs/dockerhub/`.
+pushes it to Docker Hub as `X.Y.Z` and, when it is the newest release of
+its line, as `X.Y`, `X` (from 1.0 on) and `latest`, signs it with cosign
+and updates the Docker Hub overview from `docs/dockerhub/`. The tag has to
+be on `main`.

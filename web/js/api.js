@@ -19,6 +19,21 @@ async function req(method, path, body) {
   return data;
 }
 
+// download posts body and returns the file the server answers with:
+// { blob, filename }. Errors come as JSON, like everywhere else.
+async function download(path, body) {
+  const res = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  if (!res.ok) {
+    let data = null;
+    try { data = await res.json(); } catch (e) { /* not JSON */ }
+    const err = new Error((data && data.error) || `request failed (${res.status})`);
+    err.status = res.status;
+    throw err;
+  }
+  const name = /filename="([^"]+)"/.exec(res.headers.get("Content-Disposition") || "");
+  return { blob: await res.blob(), filename: name ? name[1] : "report.html" };
+}
+
 // query({a: 1, b: ""}) -> "?a=1" (empty and null values are left out)
 function query(params) {
   const q = new URLSearchParams();
@@ -28,16 +43,12 @@ function query(params) {
 }
 
 export const api = {
-  get:   (p)    => req("GET", p),
-  post:  (p, b) => req("POST", p, b),
-  patch: (p, b) => req("PATCH", p, b),
-  del:   (p)    => req("DELETE", p),
-
   me:            ()        => req("GET", "/api/me"),
   registerOrg:   (b)       => req("POST", "/api/auth/register-org", b),
   login:         (b)       => req("POST", "/api/auth/login", b),
   logout:        ()        => req("POST", "/api/auth/logout"),
-  inviteInfo:    (token)   => req("GET", "/api/auth/invite-info?token=" + encodeURIComponent(token)),
+  // the token goes in the body, never in an address
+  inviteInfo:    (token)   => req("POST", "/api/auth/invite-info", { token }),
   // what the sign-in page needs before anyone is signed in:
   // { registration_open, turnstile_site_key, sso: [{ id, name }] }
   authConfig:    ()        => req("GET", "/api/auth/config"),
@@ -90,11 +101,16 @@ export const api = {
   // routes traced to a host: { available, traces }
   traces:        (host)    => req("GET", `/api/nodes/${host}/traces`),
   traceNow:      (host)    => req("POST", `/api/nodes/${host}/trace`),
+  // b: { from, to, tz } - a period in unix seconds and the time zone to
+  // write it in. The answer is { host, from, to, html }; with file: true
+  // in b the server sends the report as a document: { blob, filename }.
+  hostReport:     (host, b) => req("POST", `/api/nodes/${host}/report`, b),
+  hostReportFile: (host, b) => download(`/api/nodes/${host}/report`, b),
   // page: { limit, offset } of the delivery history (active alerts always come whole)
   notifyEvents:  (page)    => req("GET", "/api/notify/events" + query(page)),
   invites:       ()        => req("GET", "/api/invites"),
   createInvite:  (role)    => req("POST", "/api/invites", { role }),
-  revokeInvite:  (token)   => req("DELETE", "/api/invites/" + encodeURIComponent(token)),
+  revokeInvite:  (id)      => req("DELETE", "/api/invites/" + id),
 
   profiles:      ()        => req("GET", "/api/profiles"),
   createProfile: (b)       => req("POST", "/api/profiles", b),

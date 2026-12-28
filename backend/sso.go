@@ -414,7 +414,7 @@ func (p *ssoProvider) verify(ctx context.Context, raw, nonce string) (*ssoIdenti
 
 // ----- flows -----
 
-// begin opens a flow for the browser behind w and returns the address at
+// ssoBegin opens a flow for the browser behind w and returns the address at
 // the provider to send it to.
 func (a *App) ssoBegin(w http.ResponseWriter, r *http.Request, p *ssoProvider, intent string, userID int64) (string, error) {
 	meta, err := p.metadata(r.Context())

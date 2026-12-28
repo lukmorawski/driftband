@@ -12,7 +12,7 @@ picture made famous by [SmokePing](https://oss.oetiker.ch/smokeping/).
 It runs as one container next to PostgreSQL and is configured entirely in
 the browser.
 
-![Driftband smoke graphs](https://driftband.app/assets/img/shot-portale-dark.webp)
+![Driftband smoke graphs](https://driftband.app/assets/img/shot-dashboard-dark.webp)
 
 - **Smoke graphs**: percentile bands, loss-coloured median, drag to zoom,
   synchronised cursors, live mode, dark and light themes.
@@ -30,6 +30,10 @@ the browser.
 - **Route tracing**: a rule can trace the route to a host when it starts
   alerting, so the alert says where the answers stop and whether the path
   changed; any host can be traced on request.
+- **Reports**: what happened to a host over a period you choose, on one
+  page: its availability, the time spent unreachable, losing packets or
+  answering slowly, and every incident with its start, end and duration
+  ([more below](#reports)).
 - **Organizations and roles**, invitations, single sign-on with Google and
   Microsoft Entra ID, two-factor sign-in (security keys, passkeys, TOTP),
   an audit log of every action.
@@ -44,6 +48,26 @@ Website: <https://driftband.app>. New features and fixes of every release:
 installing anything, use the public test instance at
 <https://test.driftband.app> (10 hosts per organization).
 
+## Reports
+
+Select a host on the dashboard, press **Report** and choose a period, from
+five minutes to a year. The report opens with its conclusion in one
+sentence, followed by the figures behind it: availability, packet loss, the
+typical round-trip time, and how long the host was unreachable, lost
+packets or answered slowly. A chart shows the whole period with a lane for
+each kind of problem, and every incident is listed with its start, its end
+and its duration, counted from every single measurement.
+
+<p>
+  <a href="https://driftband.app/#reports"><img src="https://driftband.app/assets/img/shot-report.webp" width="49%" align="top" alt="A Driftband report for Google Public DNS over one month: availability, packet loss, typical round-trip time, the time with each kind of problem and a chart of the period"></a>
+  <a href="https://driftband.app/#reports"><img src="https://driftband.app/assets/img/shot-report-incidents.webp" width="49%" align="top" alt="The incidents of the report: the five longest first, then every incident with its start, end, duration, kind of problem and packet loss"></a>
+</p>
+
+The report can be printed, or saved as a single HTML file that opens in any
+browser and can be sent on. The one in the pictures is real, Google Public
+DNS measured once a minute for a month:
+[open the sample report](https://driftband.app/sample-report.html).
+
 ## Quick start
 
 You need Docker with the Compose plugin. Save
@@ -56,12 +80,15 @@ chmod 600 .env
 docker compose up -d
 ```
 
-Open <http://localhost:8080>. The first person to register creates an
-organization and becomes its owner; everyone else joins through an
-invitation link. For anything beyond a trial, put a reverse proxy with
-HTTPS in front (the application has no TLS of its own, by design) and read
-the [configuration guide](docs/CONFIGURATION.md): it has examples for
-nginx, Apache, HAProxy and Traefik.
+Open <http://localhost:8080> and create your organization: you become its
+owner, and everyone else joins it through an invitation link. Until you
+turn it off, anyone who reaches the sign-in page can create an organization
+of their own, separate from yours; on a private instance close that door
+once yours exists ([Accounts and registration](docs/CONFIGURATION.md#accounts-and-registration)).
+The port is published on this machine only. For anything beyond a trial,
+put a reverse proxy with HTTPS in front (the application has no TLS of its
+own, by design) and read the [configuration guide](docs/CONFIGURATION.md):
+it has examples for nginx, Apache, HAProxy and Traefik.
 
 To build from this repository instead of pulling the image:
 
@@ -83,6 +110,19 @@ docker compose up -d --build
 | [Security policy](SECURITY.md) | reporting a vulnerability |
 | [Contributing](CONTRIBUTING.md) | development setup, sign-off, releases |
 | [Changelog](CHANGELOG.md) | what changed in each release; the highlights are on [What's new](https://driftband.app/whats-new/) |
+
+## Security
+
+- Every API route is covered by an automated security suite: who may call
+  it, that other organizations cannot reach its objects, and that every
+  change lands in the audit log. Browser tests, an OWASP ZAP scan and
+  dependency, image and secret scans run with it before each release
+  ([Testing](TESTING.md), [Security testing](SECURITY-TESTING.md)).
+- The container runs as a non-root user without Linux capabilities, on a
+  read-only root filesystem.
+- Published images carry an SBOM and build provenance and are signed with
+  cosign by the release workflow; [SECURITY.md](SECURITY.md) shows how to
+  verify one, and how to report a vulnerability.
 
 ## Responsible use
 

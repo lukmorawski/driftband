@@ -212,7 +212,7 @@ func credentialView(c storedCredential) map[string]any {
 // ----- handlers -----
 
 // handleWebauthnList returns the signed-in user's keys and passkeys, and
-// whether this address can enroll or use them.
+// whether this address can enrol or use them.
 func (a *App) handleWebauthnList(w http.ResponseWriter, r *http.Request) {
 	u := userFrom(r)
 	wu, err := a.webauthnUser(r.Context(), u.ID, u.Email)
@@ -297,15 +297,15 @@ func (a *App) handleWebauthnRegisterBegin(w http.ResponseWriter, r *http.Request
 		webauthn.WithExclusions(exclude),
 		webauthn.WithConveyancePreference(protocol.PreferNoAttestation))
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "could not start enrollment")
+		writeErr(w, http.StatusInternalServerError, "could not start enrolment")
 		return
 	}
 	token, err := a.saveChallenge(ctx, u.ID, "register", in.Kind, in.Name, session)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "could not start enrollment")
+		writeErr(w, http.StatusInternalServerError, "could not start enrolment")
 		return
 	}
-	a.audit(ctx, u, clientIP(r), "account.webauthn_setup", kindLabel(in.Kind)+" enrollment started")
+	a.audit(ctx, u, clientIP(r), "account.webauthn_setup", kindLabel(in.Kind)+" enrolment started")
 	writeJSON(w, http.StatusOK, map[string]any{"token": token, "options": options})
 }
 
@@ -324,7 +324,7 @@ func (a *App) handleWebauthnRegisterFinish(w http.ResponseWriter, r *http.Reques
 	ctx := r.Context()
 	session, kind, name, err := a.takeChallenge(ctx, in.Token, u.ID, "register")
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, "enrollment expired or already used; start again")
+		writeErr(w, http.StatusBadRequest, "enrolment expired or already used; start again")
 		return
 	}
 	rp, err := a.relyingParty(r)

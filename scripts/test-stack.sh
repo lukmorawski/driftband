@@ -17,6 +17,7 @@
 #   scripts/test-stack.sh up [dir]   # build, start, seed accounts; writes dir/stack.env
 #   scripts/test-stack.sh down
 #   scripts/test-stack.sh logs
+#   scripts/test-stack.sh login EMAIL PASSWORD   # prints a session cookie value
 #
 # The stack is seeded with a platform administrator and a plain organization
 # for the OWASP scanner; their credentials land in stack.env (mode 600).
@@ -83,6 +84,7 @@ up() {
     --sysctl net.ipv4.ping_group_range="0 2147483647" \
     -e DATABASE_URL="postgres://driftband:stacktest@db:5432/driftband?sslmode=disable" \
     -e LISTEN=:8080 -e SECRET_KEY="$(random 32)" -e APP_URL=http://driftband.localhost:8080 -e TEST_INSTANCE=no \
+    -e REGISTRATION_LIMIT=0 \
     -v "$CERTS:/certs:ro" -e SSL_CERT_DIR=/etc/ssl/certs:/certs \
     -e SSO_ENTRA_AUTHORITY=https://idp:8443 -e SSO_ENTRA_TENANT_ID="$SSO_TENANT" \
     -e SSO_ENTRA_CLIENT_ID=driftband-e2e -e SSO_ENTRA_CLIENT_SECRET="$sso_secret" \

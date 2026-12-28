@@ -21,7 +21,7 @@ function common(cred) {
   };
 }
 
-// Enrollment: options is the "options" object of /register/begin.
+// Enrolment: options is the "options" object of /register/begin.
 export async function createCredential(options) {
   const pk = { ...options.publicKey };
   pk.challenge = dec(pk.challenge);

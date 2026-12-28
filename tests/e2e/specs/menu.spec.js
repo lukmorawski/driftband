@@ -8,7 +8,7 @@ const names = (page) => page.locator(".tree-row .tname");
 const row = (page, name) => page.locator(".tree-row").filter({ has: page.locator(".tname", { hasText: new RegExp(`^${name}$`) }) });
 const menuCard = (page) => page.locator(".card").filter({ has: page.locator("h2", { hasText: "Host menu" }) });
 
-// Core (Routers: rtr-10, rtr-2; sw-1), Branch (Gdansk, Poznan), solo: in
+// Core (Routers: rtr-10, rtr-2; sw-1), Branch (Geneva, Porto), solo: in
 // that order of creation, which is "My order".
 async function seed(page) {
   const mk = async (d) => (await (await page.request.post("/api/nodes", { data: d })).json()).id;
@@ -18,8 +18,8 @@ async function seed(page) {
   await mk({ kind: "host", name: "rtr-2", host: "192.0.2.2", parent_id: routers, description: "uplink to the exchange" });
   await mk({ kind: "host", name: "sw-1", host: "192.0.2.20", parent_id: core });
   const branch = await mk({ kind: "folder", name: "Branch" });
-  await mk({ kind: "host", name: "Poznan", host: "198.51.100.19", parent_id: branch });
-  await mk({ kind: "host", name: "Gdansk", host: "198.51.100.7", parent_id: branch });
+  await mk({ kind: "host", name: "Porto", host: "198.51.100.19", parent_id: branch });
+  await mk({ kind: "host", name: "Geneva", host: "198.51.100.7", parent_id: branch });
   await mk({ kind: "host", name: "solo", host: "192.0.2.53" });
 }
 
@@ -95,7 +95,7 @@ test.describe("host menu @e2e", () => {
     await filter.fill("RTR");
     await expect(names(page)).toHaveText(["Core", "Routers", "rtr-10", "rtr-2"]);
     await filter.fill("198.51.100.7");
-    await expect(names(page)).toHaveText(["Branch", "Gdansk"]);
+    await expect(names(page)).toHaveText(["Branch", "Geneva"]);
     await filter.fill("exchange");
     await expect(names(page)).toHaveText(["Core", "Routers", "rtr-2"]);
     await filter.fill("nothing-like-this");
@@ -135,7 +135,7 @@ test.describe("host menu @e2e", () => {
     await row(page, "Core").click();
     await expect(names(page)).toHaveText(["Core", "Routers", "sw-1", "Branch", "solo"]);
     await row(page, "Branch").click();
-    await expect(names(page)).toHaveText(["Core", "Branch", "Poznan", "Gdansk", "solo"]);
+    await expect(names(page)).toHaveText(["Core", "Branch", "Porto", "Geneva", "solo"]);
 
     // the settings follow the account to another browser
     const other = await page.context().browser().newContext({ baseURL: new URL(page.url()).origin });
@@ -176,14 +176,14 @@ test.describe("host menu @e2e", () => {
     // adding into a closed folder opens it
     await row(page, "Branch").hover();
     await row(page, "Branch").locator('.trow-actions button[title="Add host"]').click({ force: true });
-    await field(page.locator(".modal"), "Name").fill("Lodz");
+    await field(page.locator(".modal"), "Name").fill("Lyon");
     await field(page.locator(".modal"), "Address (IP or hostname)").fill("198.51.100.42");
     await page.locator(".modal button", { hasText: "Create" }).click();
-    await expect(names(page)).toHaveText(["Core", "Branch", "Poznan", "Gdansk", "Lodz", "solo"]);
+    await expect(names(page)).toHaveText(["Core", "Branch", "Porto", "Geneva", "Lyon", "solo"]);
     await expect(row(page, "Branch").locator(".tcount")).toHaveText("3");
     // drag "solo" onto the folder "Core": it moves inside, and Core opens
     await row(page, "solo").dragTo(row(page, "Core"));
-    await expect(names(page)).toHaveText(["Core", "Routers", "sw-1", "solo", "Branch", "Poznan", "Gdansk", "Lodz"]);
+    await expect(names(page)).toHaveText(["Core", "Routers", "sw-1", "solo", "Branch", "Porto", "Geneva", "Lyon"]);
     const tree = await (await page.request.get("/api/tree")).json();
     expect(tree.map((n) => n.name)).toEqual(["Core", "Branch"]);
   });

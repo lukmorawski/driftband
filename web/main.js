@@ -1,12 +1,13 @@
 // Driftband SPA entry: routing, auth gate, nav + footer shell.
 import { api } from "./js/api.js";
-import { h, clear, applyTheme, currentTheme, toggleTheme, isWide, icons, toast, avatar } from "./js/ui.js";
+import { h, clear, applyTheme, currentTheme, toggleTheme, isWide, icons, avatar } from "./js/ui.js";
 import { renderAuth, renderAccept, renderSsoReturn } from "./js/views/auth.js";
 import { renderDashboard } from "./js/views/dashboard.js";
 import { renderSettings } from "./js/views/settings.js";
 import { renderFaq } from "./js/views/faq.js";
 import { renderAdmin } from "./js/views/admin.js";
 import { renderAlerts } from "./js/views/alerts.js";
+import { renderReport } from "./js/views/report.js";
 
 const root = document.getElementById("root");
 let me = null;
@@ -91,7 +92,7 @@ function renderShell(path, params) {
     h("div.nav-inner",
       h("div.brand", h("span.dot"), "Driftband"),
       h("div.nav-links", ...links.map((l) =>
-        h("a", { href: "#" + l.p, class: path.startsWith(l.p) ? "active" : "" }, l.label))),
+        h("a", { href: "#" + l.p, class: path.startsWith(l.p) || (l.p === "/dashboard" && path.startsWith("/report")) ? "active" : "" }, l.label))),
       h("div.nav-center", alertsLink(path)),
       h("div.nav-right",
         avatar(me, 26),
@@ -121,6 +122,7 @@ function renderShell(path, params) {
   if (path.startsWith("/settings")) renderSettings(main, { me, tab: params.get("tab") || "account", navigate });
   else if (path.startsWith("/faq")) renderFaq(main);
   else if (path.startsWith("/alerts")) renderAlerts(main);
+  else if (path.startsWith("/report")) renderReport(main, { params, navigate });
   else if (path.startsWith("/admin") && me.is_superadmin) renderAdmin(main, { me, tab: params.get("tab") });
   else renderDashboard(main, { me, navigate });
 }
@@ -153,5 +155,4 @@ async function doLogout() {
   try { await api.logout(); } catch (e) {}
   me = null;
   navigate("/dashboard");
-  route();
 }

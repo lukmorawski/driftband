@@ -19,9 +19,8 @@ scripts/security-tests.sh -v                   # with request logs
 ```
 
 The script starts a throwaway Postgres, runs `go test ./...` in a Go
-container and removes everything afterwards. CI runs the same suite
-(`security-tests` job in `.github/workflows/ci.yml`); a red run blocks the
-merge.
+container and removes everything afterwards. CI runs the same suite on
+every push and pull request (`tests` job in `.github/workflows/ci.yml`).
 
 Without `TEST_DATABASE_URL` the database tests are skipped, but
 `TestEveryRouteIsCovered` still runs, so `go test ./...` alone catches an
@@ -33,7 +32,7 @@ Generic checks, run for **every API route** listed in `securityMatrix`:
 
 | Test | Guarantees |
 |---|---|
-| `TestEveryRouteIsCovered` | every route in `apiRoutes()` has a matrix entry; GET never changes state; every state change declares an audit action |
+| `TestEveryRouteIsCovered` | every route in `apiRoutes()` has a matrix entry; GET never changes state; every other route declares an audit action, unless its entry marks it as one that only reads (a credential sent in the body instead of the address) |
 | `TestUnauthenticatedRequestsRejected` | no session, forged token and expired session all get 401 |
 | `TestRoleEnforcement` | admin-only routes refuse members (403, audited as `denied.*`) and work for admins and owners; platform routes (`/api/admin/*`) refuse every tenant role and work only for superadmins; member routes work for members |
 | `TestTenantIsolation` | another organization addressing your objects gets 404 and changes nothing; list endpoints never show foreign data |
@@ -45,6 +44,11 @@ Specific checks:
   validation; change needs the current password and a matching
   confirmation, signs out other sessions; password confirmations are rate
   limited.
+- **Registration**: name, email and password lengths are bounded, an email
+  holds no spaces or control characters; new organizations from one client
+  address have a budget per window (`REGISTRATION_LIMIT`, 429 beyond it,
+  recorded in the system log), and an attempt that ends with "email
+  already in use" spends it too.
 - **Login**: identical errors and similar timing for unknown email vs wrong
   password; per-account and per-IP lockout (429) that rotating
   `X-Forwarded-For` cannot dodge; failures and lockouts audited.
@@ -54,14 +58,15 @@ Specific checks:
   limit key.
 - **Sessions**: HttpOnly + SameSite=Lax cookie, Secure over HTTPS (via a
   trusted proxy only), fresh 256-bit token per login, bounded lifetime,
-  logout revokes server-side.
+  logout revokes server-side. The database holds a SHA-256 of the token,
+  and that stored value does not work as a session.
 - **2FA**: password alone is not enough, wrong codes rejected and audited,
   codes cannot be replayed, secret cannot be swapped while enabled, disable
   needs the password.
 - **TOTP secret at rest**: sealed and bound to the account; a value copied
   from another account, changed or unreadable accepts no code and does not
-  fall back to the password alone; secrets of earlier versions keep
-  working and are sealed at startup.
+  fall back to the password alone; a secret found unsealed keeps working
+  and is sealed at startup.
 - **Security keys and passkeys**: enrolling and removing need the
   password; a passkey must verify the user; the password alone no longer
   signs in; an answer is refused when it is replayed, was collected on
@@ -70,8 +75,8 @@ Specific checks:
   key); every refusal is audited and counts toward the sign-in limit.
   Challenges are single use and expire. Credential records are sealed in
   the database, and an account whose records no longer open cannot sign
-  in with the password alone; an administrator's two-factor reset removes them. The
-  tests answer the challenges with a software authenticator
+  in with the password alone; an administrator's two-factor reset removes
+  them. The tests answer the challenges with a software authenticator
   (`backend/softkey_test.go`), so the real verification runs.
 - **Profile pictures**: only JPEG, PNG, GIF and WebP by signature, with a
   matching declared type; at most 5 MB and 4096 x 4096 pixels, checked
@@ -79,10 +84,12 @@ Specific checks:
   limited; the stored picture is the server's own 256 x 256 re-encoding
   (appended data and metadata do not survive); only the user's own
   organization can fetch it; the header parsers are run against garbage.
-- **Invites**: tokens hidden from members, single use, expiry, revocation, no
-  escalation to owner.
-- **Team**: removal rules (owner protected, admins cannot remove admins,
-  removed users lose their sessions).
+- **Invites**: tokens hidden from members, single use, expiry, revocation,
+  no role but admin or member. The token is a credential: it travels in
+  request bodies only, an invitation is revoked by its number, and the
+  request log leaves out query strings.
+- **Team**: removal rules (owner protected, admins cannot remove admins and
+  cannot demote one first, removed users lose their sessions).
 - **Input**: unknown JSON fields rejected (mass assignment), cross-tenant
   references refused, SQL/HTML payloads stored verbatim and served as JSON,
   malformed ids/JSON and NUL characters rejected with 400, 1 MB body limit,
@@ -90,22 +97,29 @@ Specific checks:
 - **HTTP**: CSP without inline/eval scripts and, for the application,
   without inline styles (only an optional static website under `/main`,
   `LANDING_DIR`, allows them), `nosniff`, `X-Frame-Options`,
-  `Referrer-Policy`, the cross-origin isolation headers (COOP, COEP, CORP), `no-store` on the API; no path
-  traversal from the static handler; unknown API paths and non-GET SPA
-  requests are not answered with 200.
+  `Referrer-Policy`, the cross-origin isolation headers (COOP, COEP,
+  CORP), `Strict-Transport-Security` when the client came over TLS,
+  `no-store` on the API; the one-year cache of stamped assets applies to
+  existing files only, never to the page served for an unknown path; no
+  path traversal from the static handler; unknown API paths and non-GET
+  SPA requests are not answered with 200.
 - **Notifications**: a channel's settings and secrets (addresses,
   accounts, recipients, bot tokens, webhook URLs, SMTP passwords, OAuth
   client secrets) are sealed with AES-256-GCM under a key derived from the
   master key and a per-record salt, and bound to the organization: nothing
   but the name and kind is readable in the database, identical channels
   are stored differently, and a record copied to another organization or
-  modified does not open. Rows of earlier versions are re-sealed at
-  startup. Secrets are never returned by the API and kept out of delivery
-  errors; webhooks and OAuth
-  token URLs must be HTTPS on public addresses, re-checked when connecting
-  (no SSRF to internal services or cloud metadata). SMTP hosts may be
-  private on purpose (internal relays). Only owners and admins configure
-  channels and rules; members can read them. The evaluator is tested for
+  modified does not open. A row in an earlier storage format is brought to
+  the current one at startup. Secrets are never returned by the API and
+  kept out of delivery errors. Webhooks, the Zabbix API and OAuth token
+  URLs must be HTTPS on public addresses, and a mail server must be a
+  public address as well; each is checked when the channel is saved and
+  again before the connection is made, so nothing is sent to an internal
+  service or to cloud metadata unless the operator allows private targets
+  (`NOTIFY_PRIVATE_TARGETS`). The error of a mail delivery quotes the mail
+  server's own replies and nothing else that answered on the port, and
+  "Send test" has a budget per organization. Only owners and admins
+  configure channels and rules; members can read them. The evaluator is tested for
   no false positives (blips, gaps without data), hysteresis, reminders and
   flap suppression, plus an end-to-end run from samples to delivery.
 - **Import and hosts**: SmokePing import accepts only plain UTF-8 text
@@ -117,6 +131,19 @@ Specific checks:
 - **Host deletion**: deleting a host removes all its data (samples,
   rollups, alert state); probe, alert and rollup work already running for
   it is dropped without leaving rows or errors behind.
+- **Probe profiles**: every member reads them; owners and admins create,
+  change and delete them.
+- **Reports**: built for a host of the caller's organization only, by a
+  POST that is audited; the period is bounded (five minutes to 366 days, a
+  million measurements) and a user has a budget of reports. The report is
+  markup made by the server and shown by the application as it comes, so
+  it is held to more than the application's content policy asks: every
+  stored text (names, descriptions, alert messages) is escaped, and there
+  is no script, no event handler, no style attribute and no address to
+  load anything from. Saved as a file, the same report is sent as an
+  attachment with a policy that lets it run nothing; the file name is
+  built from the letters, digits, dots, dashes and underscores of the
+  host name.
 - **Limits**: probe profiles need pings <= interval seconds and packets of
   12-1472 B; with TEST_INSTANCE=yes, 10 hosts per organization by default,
   interval >= 60 s and packets <= 56 B, enforced on create, import and in
@@ -124,8 +151,10 @@ Specific checks:
 - **Team sign-in details**: the last sign-in and the second factors of
   teammates are shown to owners and admins only; members see their own.
 - **Team roles**: owners and admins switch others between admin and member;
-  the owner's role and your own cannot be changed; changes apply at once.
-- **Audit log**: read-only through the API and scoped to the organization;
+  the owner's role and your own cannot be changed, and the role of an admin
+  is changed by the owner only; changes apply at once.
+- **Audit log**: read-only through the API, scoped to the organization and
+  for owners and admins only (it holds everyone's sign-ins and addresses);
   system events are visible only in the global log.
 - **Organization removal**: only a platform administrator, confirmed with
   their password (rate limited, refusals audited) and the organization's
@@ -210,8 +239,11 @@ Specific checks:
      routes live under `/api/admin/` and are registered with `super: true`);
    - `call`: how to make a successful request against a test org;
    - `audit`: the audit action it records (required for anything that is
-     not a GET);
-   - `idor: true` if the path addresses an organization's object.
+     not a GET, unless it is marked `reads`);
+   - `idor: true` if the path addresses an organization's object;
+   - `reads: true` only for a route that changes nothing and is not a GET
+     because its input is a credential (it belongs in the body, where logs
+     do not keep it).
 
    `TestEveryRouteIsCovered` fails until this is done.
 2. **Every state change is audited**: call `a.audit(...)` on success and
@@ -238,3 +270,6 @@ Specific checks:
 - `NOTIFY_PRIVATE_TARGETS` stays off on an instance shared with
   organizations you would not let into your internal network: with it on,
   every owner and admin can make the server call private addresses.
+- `REGISTRATION_LIMIT` (default 10) bounds the organizations one client
+  address can create in 15 minutes; on an instance open to the internet add
+  Turnstile, or close registration once your organization exists.

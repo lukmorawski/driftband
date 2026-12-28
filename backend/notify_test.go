@@ -7,11 +7,13 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -140,9 +142,13 @@ func TestWebhookSSRFBlocked(t *testing.T) {
 		t.Errorf("private OAuth token URL accepted: %d", r.Status)
 	}
 	// The dial-time check also stops a URL that was stored while allowed.
+	before := len(e.sink.all())
 	err := e.app.postJSON(context.Background(), e.sink.URL+"/x", map[string]any{})
 	if err == nil || !strings.Contains(err.Error(), "private") {
 		t.Errorf("connection to a private address not refused at dial time: %v", err)
+	}
+	if len(e.sink.all()) != before {
+		t.Error("the refused request reached the private address")
 	}
 	for ip, want := range map[string]bool{"8.8.8.8": true, "1.1.1.1": true, "10.1.2.3": false, "192.168.1.1": false,
 		"172.16.0.1": false, "127.0.0.1": false, "169.254.1.1": false, "100.64.0.1": false, "::1": false, "fd00::1": false, "2606:4700::1111": true} {
@@ -150,6 +156,147 @@ func TestWebhookSSRFBlocked(t *testing.T) {
 			t.Errorf("isPublicIP(%s) = %v, want %v", ip, got, want)
 		}
 	}
+}
+
+// A mail server is an outbound connection like a webhook: a private address
+// is refused when the channel is saved and again when the connection is
+// made, unless the operator allows private targets.
+func TestMailServerPrivateTargets(t *testing.T) {
+	e := newEnv(t)
+	e.app.allowPrivateTargets = false
+	o := e.newOrg("smtpssrf")
+	save := func(host string) int {
+		return e.req(o.Owner, "POST", "/api/notify/channels", map[string]any{"name": "m", "kind": "email", "config": map[string]any{
+			"host": host, "port": 25, "security": "none", "from": "a@b.c", "to": []string{"a@b.c"}}}).Status
+	}
+	for _, host := range []string{"127.0.0.1", "localhost", "10.0.0.5", "192.168.1.10", "169.254.169.254", "100.64.1.1", "0.0.0.0"} {
+		if s := save(host); s != 400 {
+			t.Errorf("mail server %s accepted: %d", host, s)
+		}
+	}
+	if s := save("192.0.2.25"); s != 200 {
+		t.Errorf("public mail server refused: %d", s)
+	}
+
+	// At dial time: nothing connects, whatever was stored.
+	var hits atomic.Int32
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			hits.Add(1)
+			conn.Close()
+		}
+	}()
+	port := ln.Addr().(*net.TCPAddr).Port
+	for _, sec := range []string{"none", "starttls", "tls"} {
+		c := &channel{Kind: "email", Config: channelConfig{Host: "127.0.0.1", Port: port, Security: sec, Auth: "none",
+			From: "a@example.com", To: []string{"b@example.com"}}}
+		err := e.app.deliver(context.Background(), c, alertMessage{Title: "t"})
+		if !errors.Is(err, errPrivateTarget) {
+			t.Errorf("%s: delivery to a private mail server: %v", sec, err)
+		}
+	}
+	// a closed port answers the same way as an open one
+	c := &channel{Kind: "email", Config: channelConfig{Host: "127.0.0.1", Port: 1, Security: "none", Auth: "none",
+		From: "a@example.com", To: []string{"b@example.com"}}}
+	if err := e.app.deliver(context.Background(), c, alertMessage{Title: "t"}); !errors.Is(err, errPrivateTarget) {
+		t.Errorf("closed private port: %v", err)
+	}
+	if n := hits.Load(); n != 0 {
+		t.Errorf("%d connections reached the private address", n)
+	}
+
+	e.app.privateTargets = true
+	if s := save("10.0.0.5"); s != 200 {
+		t.Errorf("private mail server with NOTIFY_PRIVATE_TARGETS: %d", s)
+	}
+}
+
+// What answers on the port is not quoted in the error unless it is the reply
+// of a mail server.
+func TestMailErrorsAreNotBanners(t *testing.T) {
+	e := newEnv(t)
+	serve := func(lines ...string) int {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { ln.Close() })
+		go func() {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			rd := bufio.NewReader(conn)
+			for i, l := range lines {
+				if i > 0 {
+					if _, err := rd.ReadString('\n'); err != nil {
+						return
+					}
+				}
+				fmt.Fprintf(conn, "%s\r\n", l)
+			}
+		}()
+		return ln.Addr().(*net.TCPAddr).Port
+	}
+	send := func(port int) error {
+		c := &channel{Kind: "email", Config: channelConfig{Host: "127.0.0.1", Port: port, Security: "none", Auth: "none",
+			From: "a@example.com", To: []string{"b@example.com"}}}
+		return e.app.deliver(context.Background(), c, alertMessage{Title: "t"})
+	}
+	for _, banner := range []string{"SSH-2.0-OpenSSH_9.9 build-4711", "HTTP/1.1 400 Bad Request", "-ERR unknown command build-4711", "500 not a mail server build-4711"} {
+		err := send(serve(banner))
+		if err == nil || strings.Contains(err.Error(), "4711") || strings.Contains(err.Error(), "SSH") || strings.Contains(err.Error(), "HTTP") {
+			t.Errorf("banner %q: error %v", banner, err)
+		}
+	}
+	// nothing listening: no "connection refused" against "timed out"
+	ln, _ := net.Listen("tcp", "127.0.0.1:0")
+	closed := ln.Addr().(*net.TCPAddr).Port
+	ln.Close()
+	if err := send(closed); err == nil || err.Error() != "could not connect to the mail server" {
+		t.Errorf("closed port: %v", err)
+	}
+	// a mail server that refuses the sender is quoted: that is what the
+	// person setting up the channel has to read
+	err := send(serve("220 mail ESMTP", "250 mail", "550 5.7.1 relaying denied"))
+	if err == nil || !strings.Contains(err.Error(), "550 5.7.1 relaying denied") {
+		t.Errorf("refused sender: %v", err)
+	}
+}
+
+// "Send test" makes the server connect and send on request: an
+// organization has a budget of them.
+func TestChannelTestBudget(t *testing.T) {
+	e := newEnv(t)
+	o, other := e.newOrg("testbudget"), e.newOrg("testbudget-other")
+	path := pathf("/api/notify/channels/%d/test", o.ChannelID)
+	for i := 0; i < maxChannelTests; i++ {
+		if r := e.req(o.Owner, "POST", path, nil); r.Status != 200 {
+			t.Fatalf("test %d: %d %s", i, r.Status, r.Body)
+		}
+	}
+	t0 := dbNow(t)
+	sent := len(e.sink.all())
+	if r := e.req(o.Admin, "POST", path, nil); r.Status != http.StatusTooManyRequests {
+		t.Errorf("over the budget: %d, want 429", r.Status)
+	}
+	if len(e.sink.all()) != sent {
+		t.Error("a refused test was still sent")
+	}
+	if !auditHas(t, o.Owner.OrgID, o.Admin.Email, "denied.notify.channel_test", t0) {
+		t.Error("refused test not audited")
+	}
+	e.must(e.req(other.Owner, "POST", pathf("/api/notify/channels/%d/test", other.ChannelID), nil), 200, "another organization")
 }
 
 // ---------------------------------------------------------------------------

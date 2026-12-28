@@ -1,7 +1,7 @@
 // Accounts through the UI: registration, sign-in, sign-out, errors,
 // two-factor authentication, lockout.
 const { test, expect } = require("@playwright/test");
-const { account, registerViaUi, registerViaApi, loginViaUi, signOut, totp, field, loginViaApi } = require("../helpers");
+const { account, registerViaUi, registerViaApi, loginViaUi, signOut, totp, field } = require("../helpers");
 
 test.describe("authentication @e2e", () => {
   test("create an organization, sign out, sign in again", async ({ page }) => {
@@ -41,7 +41,7 @@ test.describe("authentication @e2e", () => {
     await page.getByPlaceholder("you@example.com").fill("not-an-email");
     await page.getByPlaceholder("At least 8 characters").fill("short");
     await page.locator(".auth-card button.primary", { hasText: "Create organization" }).click();
-    await expect(page.locator(".error-text")).toContainText("8+ char password");
+    await expect(page.locator(".error-text")).toContainText("a password of 8 to 200 characters");
     await expect(page.locator(".auth-tabs")).toBeVisible();
   });
 
@@ -70,7 +70,7 @@ test.describe("authentication @e2e", () => {
     await expect(modal.locator(".error-text")).toHaveText("password is incorrect");
     await field(modal, "Confirm with password").fill(acc.password);
     await modal.locator("button", { hasText: "Continue" }).click();
-    await expect(modal.locator("img[alt='TOTP enrollment QR code']")).toBeVisible();
+    await expect(modal.locator("img[alt='TOTP enrolment QR code']")).toBeVisible();
     const secret = await field(modal, "Secret (manual entry)").inputValue();
     expect(secret).toMatch(/^[A-Z2-7]{32}$/);
     await field(modal, "Code from device").fill("000000");
@@ -128,7 +128,7 @@ test.describe("authentication @e2e", () => {
     const pw = page.locator(".card").filter({ has: page.locator("h2", { hasText: /^Password$/ }) });
     const newPw = acc.password + "-new";
     await pw.getByPlaceholder("Current password").fill(acc.password);
-    await page.getByPlaceholder("New password (8+ chars)").fill(newPw);
+    await page.getByPlaceholder("New password (at least 8 characters)").fill(newPw);
     await page.getByPlaceholder("Repeat new password").fill(newPw + "typo");
     await pw.locator("button", { hasText: "Change password" }).click();
     await expect(pw.locator(".error-text")).toContainText("do not match");
@@ -152,7 +152,6 @@ test.describe("authentication @e2e", () => {
 
   test("a signed-in user is sent to the dashboard; unknown routes fall back to it", async ({ page }) => {
     const acc = account("routes");
-    await loginViaApi(page, acc).catch(() => {});
     await page.request.post("/api/auth/register-org", { data: { org_name: acc.org, email: acc.email, password: acc.password } });
     await page.goto("/#/nowhere");
     await expect(page.locator(".tree-head h2")).toContainText("Hosts");

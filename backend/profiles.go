@@ -38,6 +38,10 @@ func (a *App) handleListProfiles(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) handleCreateProfile(w http.ResponseWriter, r *http.Request) {
 	u := userFrom(r)
+	if u.Role == "member" {
+		a.deny(w, r, "profile.create", "only owners and admins can change probe profiles")
+		return
+	}
 	var in profile
 	if err := readJSON(r, &in); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid body")
@@ -77,6 +81,10 @@ func (a *App) handleCreateProfile(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) handleUpdateProfile(w http.ResponseWriter, r *http.Request) {
 	u := userFrom(r)
+	if u.Role == "member" {
+		a.deny(w, r, "profile.update", "only owners and admins can change probe profiles")
+		return
+	}
 	id, err := pathID(r, "id")
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "bad id")
@@ -124,6 +132,10 @@ func (a *App) handleUpdateProfile(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) handleDeleteProfile(w http.ResponseWriter, r *http.Request) {
 	u := userFrom(r)
+	if u.Role == "member" {
+		a.deny(w, r, "profile.delete", "only owners and admins can change probe profiles")
+		return
+	}
 	id, err := pathID(r, "id")
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "bad id")

@@ -104,6 +104,22 @@ host, where the path changed. Traces can also be asked for per host; they
 are rate limited, and the operator can cut off the first hops
 (`TRACE_FIRST_HOP`) or turn tracing off.
 
+**Reports** (`report.go`, `report.html.tmpl`). A report shows what
+happened to a host over a period of up to 366 days. It is built on request
+from the raw cycles of that period, not from the rollups: each cycle is
+classed as fine, unreachable (no reply), lossy (some replies missing) or
+slow (median above twice the period's typical round-trip time and at least
+10 ms over it), and stands for the time until the next one. Affected cycles
+that follow each other form an incident; a pause between two cycles of
+more than three intervals is a period without measurements and is not held
+against the host. The server renders the report as markup with an SVG
+chart: every stored text escaped, no script, no style attribute and no
+address of anything, so the application shows it as a page of its own
+(`#/report`, styled by the application in both themes) without loosening
+its content policy. The same markup, wrapped with its own styles, is the
+file a report can be saved as. A report reads at most a million cycles,
+two are built at a time, and a user has a budget of them.
+
 **Notification channels** (`notify.go`) are Telegram, Slack, Microsoft
 Teams (Workflows webhook), email over SMTP with a password or OAuth 2.0
 client credentials, and Zabbix. Webhook, token and Zabbix URLs must be
@@ -130,16 +146,16 @@ the values into problems that open and close with the alert.
   can turn the first way off for the whole instance (`instance.go`, kept
   in `app_settings`); the sign-in page then offers signing in and nothing
   else.
-- **Roles**: owner, admin, member. Members work with hosts and probe
-  profiles and read everything else; owners and admins also manage the
-  team and invitations, imports, retention, alert rules and notification
-  channels. A **platform
-  administrator** (a flag set only in the database, never through the API)
-  sees all organizations, can block or delete them, set host limits and
-  change the instance settings.
+- **Roles**: owner, admin, member. Members work with hosts, acknowledge
+  alerts and read everything else except the audit log; owners and admins
+  also manage probe profiles, the team and invitations, imports, retention,
+  alert rules and notification channels, and read the audit log. A
+  **platform administrator** (a flag set only in the database, never
+  through the API) sees all organizations, can block or delete them, set
+  host limits and change the instance settings.
 - **Passwords** are hashed with Argon2id (64 MB, unique salt). Sessions
   are random 256-bit tokens in an HttpOnly, SameSite cookie, valid for 30
-  days and revocable on the server.
+  days and revocable on the server, which stores only their SHA-256.
 - **Two-factor sign-in** (`totp.go`, `webauthn.go`): TOTP codes with
   replay protection, hardware security keys and passkeys (WebAuthn).
   Enrolled factors are a second step after the password.
@@ -241,8 +257,8 @@ space of a deleted host is reused within about a minute.
 
 ## Container image
 
-The image is Alpine with the binary, the web interface, fping and the
-license texts. It runs as a fixed non-root user (uid 10001), needs no
+The image is Alpine with the binary, the web interface, fping, traceroute
+and the license texts. It runs as a fixed non-root user (uid 10001), needs no
 Linux capabilities, works with a read-only root filesystem and has a
 built-in health check. The build is multi-stage: the Go binary is
 cross-compiled for the target platform, the web assets are bundled with

@@ -132,6 +132,7 @@ func newEnv(t *testing.T) *env {
 	sk := newSink(t)
 	app.telegramAPI = sk.URL
 	app.allowPrivateTargets = true // deliveries go to the local sink
+	app.registrationLimit = 0      // every test registers from the same address
 	app.retryDelay = 5 * time.Millisecond
 	app.appURL = testOrigin // the address security keys and passkeys are bound to
 	idp := newMockIdP(t)
@@ -300,6 +301,7 @@ type org struct {
 	FolderID, HostID     int64
 	ProfileID            int64 // non-default profile
 	InviteToken          string
+	InviteID             int64
 	ChannelID, RuleID    int64 // a Telegram channel and a loss rule on the folder
 }
 
@@ -318,6 +320,7 @@ func (e *env) newOrg(tag string) *org {
 	o.ProfileID = int64(r.JSON["id"].(float64))
 	r = e.must(e.req(o.Owner, "POST", "/api/invites", map[string]any{"role": "member"}), 200, "pending invite")
 	o.InviteToken = r.JSON["token"].(string)
+	o.InviteID = int64(r.JSON["id"].(float64))
 	r = e.must(e.req(o.Owner, "POST", "/api/notify/channels", map[string]any{
 		"name": tag + " channel", "kind": "telegram", "config": map[string]any{"chat_id": "-100123456"},
 		"secrets": map[string]any{"bot_token": testBotToken}}), 200, "channel")
@@ -335,7 +338,9 @@ func (e *env) newOrg(tag string) *org {
 	return o
 }
 
-const testBotToken = "123456789:AAEhBP0av28AbCdEfGhIjKlMnOpQrStUvWx"
+// testBotToken has the format of a Telegram bot token and is made up for
+// every run; deliveries go to the local sink.
+var testBotToken = "123456789:" + randomToken()[:35]
 
 func ruleBody(name string, nodeID, channelID int64) map[string]any {
 	return map[string]any{"name": name, "enabled": true, "node_id": nodeID, "metric": "loss", "threshold": 50,

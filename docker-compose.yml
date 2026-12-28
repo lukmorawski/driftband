@@ -16,10 +16,10 @@ services:
       retries: 10
 
   driftband:
+    container_name: driftband
     # Built from this checkout. To run the published image instead, replace
     # the two lines below with: image: lukmorawski/driftband:<version>
     build: .
-    container_name: driftband
     image: driftband:latest
     restart: unless-stopped
     depends_on:
@@ -44,10 +44,14 @@ services:
       SSO_ENTRA_CLIENT_SECRET: ${SSO_ENTRA_CLIENT_SECRET:-}
       SSO_ENTRA_AUTHORITY: ${SSO_ENTRA_AUTHORITY:-}
       NOTIFY_PRIVATE_TARGETS: ${NOTIFY_PRIVATE_TARGETS:-no}
+      REGISTRATION_LIMIT: ${REGISTRATION_LIMIT:-10}
       TRACEROUTE: ${TRACEROUTE:-yes}
       TRACE_FIRST_HOP: ${TRACE_FIRST_HOP:-1}
+    # Published on this machine only: the reverse proxy in front connects
+    # here. BIND_ADDRESS in .env names another address for a proxy on a
+    # different host (docs/CONFIGURATION.md, Reverse proxy and HTTPS).
     ports:
-      - "8080:8080"          # change the host port if 8080 is taken
+      - "${BIND_ADDRESS:-127.0.0.1}:8080:8080"   # change the host port if 8080 is taken
     # Hardening: non-root image user, no capabilities, read-only filesystem.
     # fping uses unprivileged ICMP sockets, enabled by this sysctl.
     read_only: true

@@ -223,7 +223,7 @@ h1,h2,h3 { letter-spacing: -0.02em; }
 
 label.field { display: block; margin-bottom: 14px; }
 label.field .lbl { display: block; font-size: 12.5px; font-weight: 560; color: var(--text-dim); margin-bottom: 6px; }
-input[type=text], input[type=email], input[type=password], input[type=number], select, textarea {
+input[type=text], input[type=email], input[type=password], input[type=number], input[type=datetime-local], select, textarea {
   width: 100%; font: inherit; font-size: 14px; color: var(--text);
   background: var(--bg-soft); border: 1px solid var(--edge); border-radius: var(--r-md);
   padding: 10px 12px; transition: border-color .15s, box-shadow .15s; outline: none;
@@ -311,7 +311,6 @@ table.tbl td.mono, table.tbl td .mono { font-family: var(--mono); font-size: 12p
 .tree-row .trow-actions .ico { width: 13px; height: 13px; }
 .tree-children { list-style: none; margin: 0 0 0 4px; padding-left: 9px; border-left: 1px dashed var(--edge); }
 .tree-empty { color: var(--text-mute); font-size: 12.5px; padding: 14px; text-align: center; border: 1px dashed var(--edge); border-radius: var(--r-md); }
-.chart-hint { font-size: 11.5px; color: var(--text-mute); }
 
 /* tree drag-and-drop feedback */
 .tree-row { cursor: grab; }
@@ -339,7 +338,7 @@ table.tbl td.mono, table.tbl td .mono { font-family: var(--mono); font-size: 12p
 .pill:hover { color: var(--text); transform: translateY(-1px); border-color: color-mix(in srgb, var(--accent) 35%, var(--edge)); }
 .pill.on { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--text); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
 .pill .pdot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-mute); transition: .2s; }
-.pill.on .pdot { background: var(--ok); box-shadow: 0 0 8px 1px var(--ok); animation: pulse 2s infinite; }
+.pill.on .pdot { background: var(--ok); box-shadow: 0 0 8px 1px var(--ok); }
 
 .range-wrap { position: relative; }
 .range-pop {
@@ -349,12 +348,95 @@ table.tbl td.mono, table.tbl td .mono { font-family: var(--mono); font-size: 12p
 }
 .range-pop .field { margin-bottom: 12px; }
 
+/* date and time fields: the browser's own picker, in the colours of the theme */
+input[type=datetime-local] { color-scheme: dark; font-variant-numeric: tabular-nums; }
+:root[data-theme="light"] input[type=datetime-local] { color-scheme: light; }
+
+/* report dialog */
+.report-presets { display: grid; grid-template-columns: 1fr 1fr; margin-bottom: 16px; }
+.modal.report-dialog { max-width: 560px; }
+.report-range { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 12px; }
+.report-range .field { margin-bottom: 4px; }
+.report-range input { min-width: 0; }
+@media (max-width: 600px) { .report-range { grid-template-columns: minmax(0, 1fr); } }
+
+/* ===== host report =====
+   The page that shows a report, and the report itself: markup that comes
+   from the server (backend/report.html.tmpl, "body"). The file version of
+   a report carries its own copy of these rules. */
+.report-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 0 16px; }
+.report-back { gap: 8px; }
+.report-back .ico { width: 16px; height: 16px; display: inline-flex; }
+.report-page { background: var(--surface); border: 1px solid var(--edge); border-radius: var(--r-lg); box-shadow: var(--shadow-sm); padding: 30px 32px 36px; overflow-x: auto; }
+.report { --rp-down: #d92d20; --rp-loss: #e8590c; --rp-slow: #c98500; --rp-gap: var(--viz-other);
+  max-width: 1080px; margin: 0 auto; font-size: 14px; line-height: 1.5; }
+.report h1 { margin: 0; font-size: 26px; line-height: 1.2; overflow-wrap: anywhere; }
+.report h2 { margin: 36px 0 10px; font-size: 17px; }
+.report p { margin: 0 0 10px; }
+.report .sub { color: var(--text-dim); }
+.report .spaced { margin-top: 18px; }
+.report .mono { font-family: var(--mono); font-size: 13px; }
+.report .meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 6px 24px; margin: 18px 0 0; padding: 14px 16px; background: var(--surface-2); border-radius: var(--r-sm); }
+.report .meta div { min-width: 0; overflow-wrap: anywhere; }
+.report .meta b { display: block; font-size: 11.5px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--text-mute); }
+.report .lead { margin: 20px 0 0; font-size: 16px; }
+.report .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin: 20px 0 0; }
+.report .tile { padding: 12px 14px; border: 1px solid var(--edge); border-radius: var(--r-sm); }
+.report .tile b { display: block; font-size: 22px; line-height: 1.25; }
+.report .tile span { color: var(--text-dim); font-size: 12.5px; }
+.report table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.report th, .report td { padding: 6px 10px; border-bottom: 1px solid var(--edge); text-align: left; vertical-align: top; }
+.report th { font-size: 11.5px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--text-mute); white-space: nowrap; }
+.report td.n, .report th.n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.report td.t { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.report tr.total td { font-weight: 600; border-top: 2px solid var(--edge); }
+.report .tag { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 12px; font-weight: 600; color: #fff; white-space: nowrap; }
+.report .tag.down { background: var(--rp-down); } .report .tag.loss { background: var(--rp-loss); }
+.report .tag.slow { background: var(--rp-slow); }
+.report .zero { color: var(--text-mute); }
+.report .note { margin: 8px 0 0; color: var(--text-dim); font-size: 12.5px; }
+.report .chart { width: auto; height: auto; margin: 6px 0 0; overflow-x: auto; }
+.report .chart svg { display: block; width: 100%; min-width: 640px; height: auto; }
+.report .chart .grid { stroke: var(--edge); stroke-width: 1; }
+.report .chart .tick { fill: var(--text-dim); font-size: 10.5px; }
+.report .chart .axis { fill: var(--text); font-size: 11px; font-weight: 600; }
+.report .chart .b-range { fill: color-mix(in srgb, var(--accent) 16%, transparent); }
+.report .chart .b-mid { fill: color-mix(in srgb, var(--accent) 40%, transparent); }
+.report .chart .b-med { fill: none; stroke: var(--accent); stroke-width: 1.3; stroke-linejoin: round; }
+.report .chart .b-dot { fill: var(--accent); }
+.report .chart .limit { stroke: var(--rp-slow); stroke-width: 1; stroke-dasharray: 4 3; }
+.report .chart .b-loss { fill: var(--rp-loss); }
+.report .chart .lane { fill: var(--surface-2); }
+.report .chart .l-down { fill: var(--rp-down); } .report .chart .l-loss { fill: var(--rp-loss); }
+.report .chart .l-slow { fill: var(--rp-slow); } .report .chart .l-gap { fill: var(--rp-gap); }
+.report .legend { display: flex; flex-wrap: wrap; justify-content: flex-start; gap: 4px 18px; margin: 8px 0 0; padding: 0; border: 0; color: var(--text-dim); font-size: 12.5px; }
+.report .legend i { display: inline-block; width: 18px; height: 9px; margin-right: 6px; border-radius: 2px; vertical-align: baseline; }
+.report .legend .k-med { height: 3px; vertical-align: middle; background: var(--accent); }
+.report .legend .k-mid { background: color-mix(in srgb, var(--accent) 40%, transparent); }
+.report .legend .k-range { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+.report .legend .k-loss { background: var(--rp-loss); }
+.report dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 18px; margin: 0; }
+.report dt { font-weight: 600; } .report dd { margin: 0; color: var(--text-dim); }
+.report footer { margin: 40px 0 0; padding: 14px 0 0; border-top: 1px solid var(--edge); color: var(--text-mute); font-size: 12.5px; }
+@media (max-width: 700px) { .report-page { padding: 20px 16px 26px; } }
+/* On paper a report is the page: dark on white, nothing of the application around it. */
+@media print {
+  :root:has(.report-page) { --text: #18212f; --text-dim: #566173; --text-mute: #6b7585; --edge: #e2e7ee; --surface: #fff; --surface-2: #f5f7fa; --accent: #1b5fc1; --viz-other: #8a94a3; }
+  :root:has(.report-page) body { background: #fff; }
+  :root:has(.report-page) .nav, :root:has(.report-page) .footer, .report-bar { display: none; }
+  :root:has(.report-page) .app-main { max-width: none; padding: 0; }
+  .report-page { border: 0; border-radius: 0; box-shadow: none; padding: 0; background: none; }
+  .report { max-width: none; }
+  .report h2 { break-after: avoid; }
+  .report tr, .report .tile, .report .chart { break-inside: avoid; }
+  .report .tag, .report .chart svg * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+}
+
 /* ===== classic SmokePing (RRDtool) look ===== */
 .chart.classic { background: #ffffff; }
 .chart-card.classic { position: relative; background: #ffffff; border-color: #d7d9de; color: #1a1a1a; }
 .chart-card.classic .label,
 .chart-card.classic .chart-head .desc-inline,
-.chart-card.classic .chart-head .host,
 .chart-card.classic a.label.chart-link { color: #1a1a1a; }
 .chart-card.classic .chart-head .desc-inline { color: #555; }
 
@@ -386,7 +468,6 @@ table.tbl td.mono, table.tbl td .mono { font-family: var(--mono); font-size: 12p
 .chart-head a.label.chart-link { color: inherit; cursor: pointer; text-decoration: none; }
 .chart-head a.label.chart-link:hover { color: var(--accent); text-decoration: underline; }
 .chart-head .desc-inline { font-size: 12.5px; font-weight: 400; color: var(--text-dim); }
-.chart-head .host { font-family: var(--mono); font-size: 11.5px; color: var(--text-mute); margin-top: 1px; }
 .chart { width: 100%; height: 220px; position: relative; }
 
 .placeholder { display: grid; place-items: center; text-align: center; color: var(--text-mute); min-height: 320px; border: 1px dashed var(--edge); border-radius: var(--r-lg); padding: 30px; }
@@ -424,14 +505,12 @@ table.tbl td.mono, table.tbl td .mono { font-family: var(--mono); font-size: 12p
 
 /* ===== modal ===== */
 .modal-back { position: fixed; inset: 0; z-index: 100; background: rgba(4,6,12,0.55); backdrop-filter: blur(3px); display: grid; place-items: center; padding: 22px; }
-.modal { width: 100%; max-width: 460px; max-height: calc(100vh - 44px); overflow-y: auto; background: var(--surface); border: 1px solid var(--edge); border-radius: var(--r-xl); box-shadow: var(--shadow-lg); padding: 24px; }
+.modal { position: relative; width: 100%; max-width: 460px; max-height: calc(100vh - 44px); overflow-y: auto; background: var(--surface); border: 1px solid var(--edge); border-radius: var(--r-xl); box-shadow: var(--shadow-lg); padding: 24px; }
 .modal.wide { max-width: 680px; }
-.modal { position: relative; }
 .modal-x { position: absolute; top: 14px; right: 14px; width: 28px; height: 28px; padding: 6px; display: inline-flex; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--text-mute); cursor: pointer; }
 .modal-x:hover { background: var(--surface-2); color: var(--text); }
 .modal-x .ico { width: 16px; height: 16px; display: inline-flex; }
-.modal h3 { padding-right: 34px; }
-.modal h3 { margin: 0 0 4px; font-size: 17px; }
+.modal h3 { margin: 0 0 4px; padding-right: 34px; font-size: 17px; }
 .modal .sub { color: var(--text-mute); font-size: 13px; margin: 0 0 18px; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px; }
 

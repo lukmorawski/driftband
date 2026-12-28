@@ -16,7 +16,9 @@ import (
 	"time"
 )
 
-const testZabbixToken = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+// testZabbixToken has the format of a Zabbix API token (64 hex digits) and
+// is made up for every run.
+var testZabbixToken = sessionKey(randomToken())
 
 // fakeZabbix answers history.push like the Zabbix API and records the calls.
 type fakeZabbix struct {

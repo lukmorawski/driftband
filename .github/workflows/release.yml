@@ -2,8 +2,9 @@ name: Release
 
 # A version tag (vX.Y.Z) publishes the image to Docker Hub: tests, build for
 # amd64 and arm64, smoke test of both, push with SBOM and provenance, a
-# keyless cosign signature, then the Docker Hub overview. Needs the
-# repository secrets DOCKERHUB_USERNAME and DOCKERHUB_TOKEN.
+# keyless cosign signature, then the Docker Hub overview. Needs the secrets
+# DOCKERHUB_USERNAME and DOCKERHUB_TOKEN in the "release" environment, which
+# is limited to version tags.
 on:
   push:
     tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
@@ -21,6 +22,7 @@ env:
 jobs:
   tests:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     services:
       postgres:
         image: postgres:19-alpine
@@ -32,36 +34,57 @@ jobs:
           --health-timeout 5s --health-retries 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.27"
           cache-dependency-path: backend/go.sum
+      - name: Format and vet
+        working-directory: backend
+        run: |
+          test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+          go vet ./...
       - name: Tests
         working-directory: backend
         env:
           TEST_DATABASE_URL: postgres://postgres:sectest@localhost:5432/postgres?sslmode=disable
-        run: go vet ./... && go test -count=1 ./...
+        run: go test -count=1 ./...
 
   image:
     needs: tests
     runs-on: ubuntu-latest
+    timeout-minutes: 90
+    environment: release
     permissions:
       contents: read
       id-token: write # the identity the signature is issued for
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # main and the earlier tags, for the checks below
+          persist-credentials: false
 
+      # A release is a commit of main whose VERSION is the tag. The moving
+      # tags (X.Y, X from 1.0 on, latest) follow it only when no higher
+      # release exists in their line: a fix for an older line does not take
+      # them back.
       - name: Version and tags
         id: v
         run: |
           version=${GITHUB_REF_NAME#v}
           [ "$version" = "$(cat VERSION)" ] || { echo "tag $GITHUB_REF_NAME does not match VERSION ($(cat VERSION))" >&2; exit 1; }
+          git merge-base --is-ancestor HEAD origin/main || { echo "tag $GITHUB_REF_NAME is not on main" >&2; exit 1; }
+          highest() { git tag -l "v$1*" | sed 's/^v//' | grep -Ex '[0-9]+\.[0-9]+\.[0-9]+' | sort -V | tail -n 1; }
           tags="$IMAGE:$version"
           case $version in
             *-*) ;;  # pre-release: the exact tag only
             *)
-              tags="$tags,$IMAGE:${version%.*},$IMAGE:latest"
-              [ "${version%%.*}" = 0 ] || tags="$tags,$IMAGE:${version%%.*}"
+              minor=${version%.*}
+              major=${version%%.*}
+              [ "$(highest "$minor.")" != "$version" ] || tags="$tags,$IMAGE:$minor"
+              [ "$major" = 0 ] || [ "$(highest "$major.")" != "$version" ] || tags="$tags,$IMAGE:$major"
+              [ "$(highest "")" != "$version" ] || tags="$tags,$IMAGE:latest"
               ;;
           esac
           {
@@ -69,6 +92,21 @@ jobs:
             echo "tags=$tags"
             echo "created=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           } >> "$GITHUB_OUTPUT"
+          echo "RELEASE_VERSION=$version" >> "$GITHUB_ENV"
+
+      # The provenance of the image records the event that started the
+      # build. It is cut down to what identifies the release: as GitHub
+      # delivers it, the event also carries email addresses.
+      - name: Event for the provenance
+        run: |
+          if jq '{ref, before, after, created, deleted, forced, compare,
+                  head_commit: (.head_commit | {id, timestamp, tree_id, url}),
+                  repository: (.repository | {full_name, html_url, default_branch, visibility})}' \
+               "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/event.json"; then
+            cat "$RUNNER_TEMP/event.json" > "$GITHUB_EVENT_PATH"
+          else
+            echo "::warning::the event could not be cut down; the provenance records it as delivered"
+          fi
 
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -85,9 +123,11 @@ jobs:
           tags: driftband:smoke-amd64
           build-args: |
             VERSION=${{ steps.v.outputs.version }}
-          cache-to: type=gha,mode=max
+            REVISION=${{ github.sha }}
+            CREATED=${{ steps.v.outputs.created }}
+          cache-to: type=gha,mode=max,scope=amd64
       - name: Smoke test (amd64)
-        run: scripts/smoke-test.sh driftband:smoke-amd64 "${{ steps.v.outputs.version }}"
+        run: scripts/smoke-test.sh driftband:smoke-amd64 "$RELEASE_VERSION"
 
       - name: Build for the smoke test (arm64)
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -98,16 +138,20 @@ jobs:
           tags: driftband:smoke-arm64
           build-args: |
             VERSION=${{ steps.v.outputs.version }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+            REVISION=${{ github.sha }}
+            CREATED=${{ steps.v.outputs.created }}
+          cache-to: type=gha,mode=max,scope=arm64
       - name: Smoke test (arm64)
-        run: scripts/smoke-test.sh driftband:smoke-arm64 "${{ steps.v.outputs.version }}"
+        run: scripts/smoke-test.sh driftband:smoke-arm64 "$RELEASE_VERSION"
 
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
+      # Both platforms come from the cache of the builds that were just
+      # tested, each under its own scope: the same build arguments, so the
+      # layers that were started are the ones that are published.
       - name: Build and push
         id: push
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -122,10 +166,12 @@ jobs:
             CREATED=${{ steps.v.outputs.created }}
           sbom: true
           provenance: mode=max
-          cache-from: type=gha
+          cache-from: |
+            type=gha,scope=amd64
+            type=gha,scope=arm64
 
       - name: Published image
-        run: docker buildx imagetools inspect "$IMAGE:${{ steps.v.outputs.version }}"
+        run: docker buildx imagetools inspect "$IMAGE:$RELEASE_VERSION"
 
       # The signature is made for the digest that was pushed, with a
       # short-lived certificate that names this workflow and the tag, and is
@@ -145,7 +191,10 @@ jobs:
           n=0
           until verify > /dev/null 2>&1; do
             n=$((n + 1))
-            if [ "$n" -ge 12 ]; then verify > /dev/null; break; fi
+            if [ "$n" -ge 12 ]; then
+              verify > /dev/null || exit 1
+              break
+            fi
             sleep 15
           done
           echo "signature verified"

@@ -29,14 +29,14 @@ func TestPagedLists(t *testing.T) {
 	}
 
 	// Default page: 10 rows, newest first, with the organization's total.
-	first := e.must(e.req(o.Member, "GET", "/api/audit", nil), 200, "audit")
+	first := e.must(e.req(o.Admin, "GET", "/api/audit", nil), 200, "audit")
 	if got := ids(first); len(got) != pageSizeDefault || int(first.JSON["total"].(float64)) != want {
 		t.Fatalf("default page: %d rows, total %v, want 10 of %d", len(got), first.JSON["total"], want)
 	}
 	seen := map[int64]bool{}
 	var prev int64
 	for off := 0; off < want; off += 20 {
-		page := ids(e.must(e.req(o.Member, "GET", pathf("/api/audit?limit=20&offset=%d", off), nil), 200, "page"))
+		page := ids(e.must(e.req(o.Admin, "GET", pathf("/api/audit?limit=20&offset=%d", off), nil), 200, "page"))
 		if len(page) != min(20, want-off) {
 			t.Errorf("offset %d: %d rows, want %d", off, len(page), min(20, want-off))
 		}
@@ -56,13 +56,13 @@ func TestPagedLists(t *testing.T) {
 		"limit=100000": min(want, pageSizeMax), "limit=0": 1, "limit=-5": 1, "limit=abc": pageSizeDefault,
 		"limit=50&offset=-9": min(want, 50), "limit=10&offset=999999": 0, "limit=10&offset=99999999999999": 0,
 	} {
-		r := e.must(e.req(o.Member, "GET", "/api/audit?"+q, nil), 200, q)
+		r := e.must(e.req(o.Admin, "GET", "/api/audit?"+q, nil), 200, q)
 		if len(items(r)) != rows || int(r.JSON["total"].(float64)) != want {
 			t.Errorf("%s: %d rows (want %d), total %v (want %d)", q, len(items(r)), rows, r.JSON["total"], want)
 		}
 	}
 	// Paging never crosses the tenant boundary.
-	all := e.must(e.req(o.Member, "GET", "/api/audit?limit=200", nil), 200, "all")
+	all := e.must(e.req(o.Admin, "GET", "/api/audit?limit=200", nil), 200, "all")
 	for _, em := range []string{other.Owner.Email, other.Admin.Email, other.Member.Email} {
 		if strings.Contains(string(all.Body), em) {
 			t.Errorf("audit page shows another organization's user %s", em)
@@ -110,7 +110,8 @@ func TestPagedLists(t *testing.T) {
 
 func TestAdminOrgHosts(t *testing.T) {
 	e := newEnv(t)
-	sa, o, other := e.superadmin(), e.newOrg("ohosts"), e.newOrg("ohosts-other")
+	sa, o := e.superadmin(), e.newOrg("ohosts")
+	e.newOrg("ohosts-other")
 	h := e.must(e.req(o.Owner, "POST", "/api/nodes", map[string]any{
 		"kind": "host", "name": "top level", "host": "198.51.100.7", "description": "edge", "profile_id": o.ProfileID}), 200, "host")
 	topID := int64(h.JSON["id"].(float64))
@@ -138,7 +139,7 @@ func TestAdminOrgHosts(t *testing.T) {
 		nested["last_ts"].(float64) == 0 || nested["last_sent"].(float64) != 5 || nested["last_recv"].(float64) != 5 {
 		t.Errorf("nested host: %v", nested)
 	}
-	if strings.Contains(string(r.Body), "192.0.2.1\",\"description\":\"\",\"path\":\"ohosts-other") || strings.Contains(string(r.Body), "ohosts-other") {
+	if strings.Contains(string(r.Body), "ohosts-other") {
 		t.Error("another organization's hosts are listed")
 	}
 	// The parameters are the ones the prober uses: on a test instance a
@@ -161,7 +162,6 @@ func TestAdminOrgHosts(t *testing.T) {
 	if r := e.req(sa, "GET", "/api/admin/orgs/abc/hosts", nil); r.Status != 400 {
 		t.Errorf("bad id: %d", r.Status)
 	}
-	_ = other
 }
 
 func TestAdminDeleteOrg(t *testing.T) {
@@ -181,9 +181,9 @@ func TestAdminDeleteOrg(t *testing.T) {
 		t.Fatal(err)
 	}
 	userIDs := []int64{o.Owner.ID, o.Admin.ID, o.Member.ID}
-	// a passkey, a pending key enrollment and a profile picture
+	// a passkey, a pending key enrolment and a profile picture
 	e.enroll(o.Member, "passkey", true)
-	e.must(e.req(o.Admin, "POST", "/api/account/webauthn/register/begin", map[string]any{"password": o.Admin.Password, "kind": "key"}), 200, "pending enrollment")
+	e.must(e.req(o.Admin, "POST", "/api/account/webauthn/register/begin", map[string]any{"password": o.Admin.Password, "kind": "key"}), 200, "pending enrolment")
 	e.must(e.req(o.Owner, "POST", "/api/account/avatar", avatarBody("image/png", testPNG(t, 64, 64, false))), 200, "picture")
 	count := func(q string, args ...any) int {
 		t.Helper()

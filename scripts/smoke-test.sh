@@ -2,8 +2,8 @@
 # Starts an image the way docker-compose.yml runs it (read-only, no
 # capabilities, non-root) next to a throwaway PostgreSQL and checks that it
 # comes up healthy (GET /api/health), serves the web interface and answers
-# the API. Used by
-# the Release workflow before an image is published. Needs only Docker.
+# the API. Used by the CI workflow and by the Release workflow before an
+# image is published. Needs only Docker.
 #
 #   scripts/smoke-test.sh IMAGE [EXPECTED_VERSION]
 set -eu

@@ -25,7 +25,7 @@ func TestSecurityKeyAsSecondFactor(t *testing.T) {
 	a := o.Member
 	ctx := context.Background()
 
-	// Enrollment needs the password, and the answer of a real authenticator.
+	// Enrolment needs the password, and the answer of a real authenticator.
 	if r := e.req(a, "POST", "/api/account/webauthn/register/begin", map[string]any{"password": "Wrong-pass-123", "kind": "key"}); r.Status != 403 {
 		t.Fatalf("begin with wrong password: %d", r.Status)
 	}
@@ -156,7 +156,7 @@ func TestSecurityKeyAsSecondFactor(t *testing.T) {
 	e.must(e.login(a.Email, a.Password, ""), 200, "login after removing the key")
 }
 
-func TestPasskeyEnrollmentRules(t *testing.T) {
+func TestPasskeyEnrolmentRules(t *testing.T) {
 	e := newEnv(t)
 	o := e.newOrg("passkey")
 	a := o.Member
@@ -179,11 +179,11 @@ func TestPasskeyEnrollmentRules(t *testing.T) {
 		t.Errorf("passkey without user verification accepted: %d", r.Status)
 	}
 	if !auditHas(t, a.OrgID, a.Email, "denied.account.webauthn_add", t0) {
-		t.Error("refused enrollment not audited")
+		t.Error("refused enrolment not audited")
 	}
 	// The challenge was used up by the refused attempt.
 	if r := finish(b, newSoftKey(t, true)); r.Status != 400 {
-		t.Errorf("enrollment challenge reused: %d", r.Status)
+		t.Errorf("enrolment challenge reused: %d", r.Status)
 	}
 	passkey := newSoftKey(t, true)
 	e.must(finish(begin("passkey"), passkey), 200, "passkey enrolled")
@@ -205,11 +205,11 @@ func TestPasskeyEnrollmentRules(t *testing.T) {
 	evil := newSoftKey(t, false)
 	evil.origin = "https://evil.example"
 	if r := finish(begin("key"), evil); r.Status != 400 {
-		t.Errorf("enrollment from another origin accepted: %d", r.Status)
+		t.Errorf("enrolment from another origin accepted: %d", r.Status)
 	}
 	b = begin("key")
 	if r := e.req(o.Admin, "POST", "/api/account/webauthn/register/finish", map[string]any{"token": b.JSON["token"], "credential": newSoftKey(t, false).register(b)}); r.Status != 400 {
-		t.Errorf("another user's enrollment challenge accepted: %d", r.Status)
+		t.Errorf("another user's enrolment challenge accepted: %d", r.Status)
 	}
 
 	// The list shows what is enrolled, never key material.
@@ -241,7 +241,7 @@ func TestPasskeyEnrollmentRules(t *testing.T) {
 	// Reached through an IP address there is no relying party to bind to.
 	e.app.appURL = "http://192.0.2.10:8080"
 	if r := e.req(o.Owner, "POST", "/api/account/webauthn/register/begin", map[string]any{"password": o.Owner.Password, "kind": "key"}); r.Status != 400 {
-		t.Errorf("enrollment on an IP address: %d", r.Status)
+		t.Errorf("enrolment on an IP address: %d", r.Status)
 	}
 	if l := e.must(e.req(o.Owner, "GET", "/api/account/webauthn", nil), 200, "list"); l.JSON["available"] != false {
 		t.Errorf("list claims keys are available on an IP address")
@@ -396,10 +396,10 @@ func TestAvatarUpload(t *testing.T) {
 		"too small":            {"image/png", testPNG(t, 8, 8, false), 400},
 		"truncated":            {"image/png", testPNG(t, 400, 400, false)[:200], 400},
 		// Decompression bombs: a header claiming far more pixels than allowed.
-		"bomb 30000 x 30000":  {"image/png", pngHeader(30000, 30000), 400},
-		"bomb 4097 x 4097":    {"image/png", pngHeader(4097, 4097), 400},
-		"bomb 1 x 2000000000": {"image/png", pngHeader(64, 2000000000), 400},
-		"over 5 MB":           {"image/png", append(testPNG(t, 64, 64, false), make([]byte, avatarMaxBytes)...), 413},
+		"bomb 30000 x 30000":   {"image/png", pngHeader(30000, 30000), 400},
+		"bomb 4097 x 4097":     {"image/png", pngHeader(4097, 4097), 400},
+		"bomb 64 x 2000000000": {"image/png", pngHeader(64, 2000000000), 400},
+		"over 5 MB":            {"image/png", append(testPNG(t, 64, 64, false), make([]byte, avatarMaxBytes)...), 413},
 	} {
 		t0 := dbNow(t)
 		if r := set(c.mime, c.file); r.Status != c.want {
@@ -469,8 +469,8 @@ func TestChannelsSealedWithSalt(t *testing.T) {
 	o := e.newOrg("sealed")
 	ctx := context.Background()
 	mail := map[string]any{"name": "mail", "kind": "email",
-		"config": map[string]any{"host": "smtp.sealed-example.org", "port": 587, "security": "starttls", "from": "alerts@sealed-example.org",
-			"to": []string{"noc@sealed-example.org"}, "auth": "password", "username": "relay-user-4711"},
+		"config": map[string]any{"host": "smtp.sealed.example.org", "port": 587, "security": "starttls", "from": "alerts@sealed.example.org",
+			"to": []string{"noc@sealed.example.org"}, "auth": "password", "username": "relay-user-4711"},
 		"secrets": map[string]any{"password": "smtp-Secret-0815"}}
 	id1 := int64(e.must(e.req(o.Owner, "POST", "/api/notify/channels", mail), 200, "mail 1").JSON["id"].(float64))
 	id2 := int64(e.must(e.req(o.Owner, "POST", "/api/notify/channels", mail), 200, "mail 2").JSON["id"].(float64))
@@ -484,7 +484,7 @@ func TestChannelsSealedWithSalt(t *testing.T) {
 	if cfg != "{}" || ver != 2 {
 		t.Errorf("settings stored outside the sealed record: config=%s enc_version=%d", cfg, ver)
 	}
-	for _, clear := range []string{"smtp.sealed-example.org", "relay-user-4711", "noc@sealed-example.org", "smtp-Secret-0815", "username", "host"} {
+	for _, clear := range []string{"smtp.sealed.example.org", "relay-user-4711", "noc@sealed.example.org", "smtp-Secret-0815", "username", "host"} {
 		if bytes.Contains(s1, []byte(clear)) {
 			t.Errorf("%q readable in the database", clear)
 		}
@@ -495,7 +495,7 @@ func TestChannelsSealedWithSalt(t *testing.T) {
 	}
 	// The API still shows the settings to the organization, never the secret.
 	l := e.must(e.req(o.Member, "GET", "/api/notify/channels", nil), 200, "list")
-	if !strings.Contains(string(l.Body), "smtp.sealed-example.org") || strings.Contains(string(l.Body), "smtp-Secret-0815") {
+	if !strings.Contains(string(l.Body), "smtp.sealed.example.org") || strings.Contains(string(l.Body), "smtp-Secret-0815") {
 		t.Errorf("list: %s", l.Body)
 	}
 
@@ -504,7 +504,7 @@ func TestChannelsSealedWithSalt(t *testing.T) {
 	if _, err := testDB.Exec(ctx, `UPDATE notify_channels SET secret = $1 WHERE id = $2`, s1, other.ChannelID); err != nil {
 		t.Fatal(err)
 	}
-	if l := e.must(e.req(other.Owner, "GET", "/api/notify/channels", nil), 200, "list"); strings.Contains(string(l.Body), "sealed-example.org") {
+	if l := e.must(e.req(other.Owner, "GET", "/api/notify/channels", nil), 200, "list"); strings.Contains(string(l.Body), "sealed.example.org") {
 		t.Errorf("a record moved between organizations was opened: %s", l.Body)
 	}
 	// A modified record does not open either.
@@ -513,8 +513,8 @@ func TestChannelsSealedWithSalt(t *testing.T) {
 		t.Error("tampered record accepted")
 	}
 
-	// Rows written by older versions (settings in clear, unsalted secrets)
-	// are re-sealed at startup and keep working.
+	// A row in the first storage format (enc_version 1) is brought to the
+	// current one at startup and keeps working.
 	legacySecret, _ := e.app.sealer.seal([]byte(`{"bot_token":"` + testBotToken + `"}`))
 	var legacy int64
 	if err := testDB.QueryRow(ctx, `INSERT INTO notify_channels (org_id, name, kind, config, secret, enc_version)
@@ -584,8 +584,7 @@ func TestTotpSecretSealed(t *testing.T) {
 		}
 	}
 
-	// Secrets stored in clear by earlier versions keep working and are
-	// sealed at startup.
+	// A secret found unsealed keeps working and is sealed at startup.
 	legacy := newTotpSecret()
 	if _, err := testDB.Exec(ctx, `UPDATE users SET totp_secret = $1, totp_enabled = true, totp_last_step = 0 WHERE id = $2`, legacy, o.Owner.ID); err != nil {
 		t.Fatal(err)

@@ -37,7 +37,7 @@ test.describe("security keys and passkeys @e2e @security", () => {
     await page.goto("/#/settings?tab=account");
     await expect(tfaCard(page).locator(".spread > .badge")).toHaveText("off");
 
-    // a wrong password stops the enrollment before the key is asked
+    // a wrong password stops the enrolment before the key is asked
     await tfaCard(page).locator("button", { hasText: "Add security key" }).click();
     const modal = page.locator(".modal");
     await field(modal, "Name").fill("Desk YubiKey");

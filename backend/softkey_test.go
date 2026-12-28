@@ -1,6 +1,6 @@
 package main
 
-// A software authenticator for the tests: it answers WebAuthn enrollment and
+// A software authenticator for the tests: it answers WebAuthn enrolment and
 // sign-in challenges the way a hardware key or passkey does (ES256, "none"
 // attestation), so the real verification code runs end to end.
 
@@ -86,7 +86,7 @@ func (k *softKey) flags(attested bool) byte {
 	return f
 }
 
-// register answers an enrollment challenge.
+// register answers an enrolment challenge.
 func (k *softKey) register(begin *resp) map[string]any {
 	k.t.Helper()
 	pk := publicKeyOptions(k.t, begin)

@@ -1,5 +1,6 @@
 // Settings: team and invites, probe profiles, notifications, retention,
 // usage and the audit log.
+const crypto = require("node:crypto");
 const { test, expect } = require("@playwright/test");
 const { signedIn, field, confirm, settingsTab, uniq, loginViaUi, pngBuffer } = require("../helpers");
 
@@ -86,7 +87,7 @@ test.describe("settings @e2e", () => {
     await expect(profile.locator(".error-text")).toHaveText("only JPEG, PNG, GIF and WebP pictures are accepted");
     // a type the form does not take, and a file over 5 MB, are stopped before the upload
     await file.setInputFiles({ name: "doc.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.7") });
-    await expect(profile.locator(".error-text")).toHaveText("Only JPEG, PNG, GIF and WebP pictures are accepted.");
+    await expect(profile.locator(".error-text")).toHaveText("only JPEG, PNG, GIF and WebP pictures are accepted");
     await file.setInputFiles({ name: "huge.png", mimeType: "image/png", buffer: Buffer.concat([pngBuffer(64, 64), Buffer.alloc(5 * 1024 * 1024)]) });
     await expect(profile.locator(".error-text")).toHaveText("The picture is larger than 5 MB.");
     // a header that claims 30000 x 30000 pixels (decompression bomb)
@@ -144,7 +145,7 @@ test.describe("settings @e2e", () => {
     const modal = page.locator(".modal");
     await field(modal, "Type").selectOption("telegram");
     await page.getByPlaceholder("e.g. NOC on-call").fill("NOC bot");
-    const token = "123456789:AAEhBP0av28AbCdEfGhIjKlMnOpQrStUvWx";
+    const token = "123456789:" + crypto.randomBytes(26).toString("base64url"); // the format of a bot token, made up for this run
     await page.getByPlaceholder("123456789:AA...").fill(token);
     await field(modal, "Chat id").fill("-100123456");
     await modal.locator("button", { hasText: "Add channel" }).click();
@@ -186,7 +187,7 @@ test.describe("settings @e2e", () => {
     await field(modal, "Type").selectOption("zabbix");
     await expect(modal.locator(".hint", { hasText: "Zabbix 7.0 or later" })).toBeVisible();
     await page.getByPlaceholder("e.g. NOC on-call").fill("Zabbix NOC");
-    const token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const token = crypto.randomBytes(32).toString("hex"); // the format of an API token, made up for this run
     // plain http is refused: the token would travel in clear
     await field(modal, "Zabbix URL").fill("http://zabbix.example.com");
     await field(modal, "Host in Zabbix").fill("Driftband");
@@ -294,9 +295,16 @@ test.describe("settings @e2e", () => {
     const member = { email: uniq("ro") + "@e2e.test", password: "Ro-pw-" + uniq("p") };
     const join = await m.request.post("/api/auth/accept-invite", { data: { token: inv.token, email: member.email, password: member.password } });
     expect(join.ok()).toBeTruthy();
+    const profiles = await (await page.request.get("/api/profiles")).json();
     await m.goto("/#/settings?tab=profiles");
     await expect(m.locator(".nav-user")).toHaveText(member.email);
     await expect(card(m, "Probe profiles").locator("button", { hasText: "New profile" })).toHaveCount(0);
+    await expect(card(m, "Probe profiles").locator("tbody tr")).toHaveCount(profiles.length);
+    // the audit log holds everyone's sign-ins: no tab for a member, and the
+    // address of the tab leads to the account instead
+    await expect(m.locator(".tabs button", { hasText: "Audit log" })).toHaveCount(0);
+    await m.goto("/#/settings?tab=audit");
+    await expect(m.locator(".tabs button.active")).toHaveText("Account");
     await m.locator(".tabs button", { hasText: "Notifications" }).click();
     await expect(card(m, "Channels").locator("button", { hasText: "Add channel" })).toHaveCount(0);
     await m.locator(".tabs button", { hasText: "Import" }).click();
@@ -307,11 +315,16 @@ test.describe("settings @e2e", () => {
       ["post", "/api/invites", { role: "member" }],
       ["get", "/api/invites", undefined],
       ["post", "/api/settings/retention", { years: 3 }],
+      ["get", "/api/audit", undefined],
+      ["post", "/api/profiles", { name: "Mine", interval_s: 60, ping_count: 5, packet_size: 56, is_default: false }],
+      ["patch", `/api/profiles/${profiles[0].id}`, { name: "Mine", interval_s: 60, ping_count: 5, packet_size: 56, is_default: true }],
+      ["delete", `/api/profiles/${profiles[profiles.length - 1].id}`, undefined],
       ["post", "/api/notify/channels", { name: "x", kind: "slack", config: {}, secrets: { webhook_url: "https://hooks.slack.com/services/T000/B000/h" } }],
     ]) {
       const r = await m.request[method](path, data ? { data } : {});
       expect(r.status(), `${method} ${path}`).toBe(403);
     }
+    expect(await (await page.request.get("/api/profiles")).json()).toEqual(profiles);
     await ctx.close();
   });
 });

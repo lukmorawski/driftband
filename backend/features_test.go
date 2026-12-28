@@ -41,13 +41,11 @@ func seedCycles(t *testing.T, hostID int64, from, to time.Time, interval time.Du
 	return n
 }
 
-func jsonInto(body []byte, v any) error { return json.Unmarshal(body, v) }
-
 func seriesOf(t *testing.T, e *env, a *actor, hostID int64, from, to int64, extra string) seriesResp {
 	t.Helper()
 	r := e.must(e.req(a, "GET", pathf("/api/series?host=%d&from=%d&to=%d%s", hostID, from, to, extra), nil), 200, "series")
 	var out seriesResp
-	if err := jsonInto(r.Body, &out); err != nil {
+	if err := json.Unmarshal(r.Body, &out); err != nil {
 		t.Fatalf("series: %v", err)
 	}
 	return out

@@ -97,6 +97,19 @@ func TestHostAddressValidation(t *testing.T) {
 	}
 }
 
+// A folder has no address: whatever is sent as one is not stored.
+func TestFolderKeepsNoAddress(t *testing.T) {
+	e := newEnv(t)
+	o := e.newOrg("folderhost")
+	r := e.must(e.req(o.Member, "POST", "/api/nodes", map[string]any{"kind": "folder", "name": "f", "host": "not a host; at all"}), 200, "folder")
+	id := int64(r.JSON["id"].(float64))
+	e.must(e.req(o.Member, "PATCH", pathf("/api/nodes/%d", id), map[string]any{"name": "f2", "host": "<b>still not</b>"}), 200, "rename")
+	var host *string
+	if err := testDB.QueryRow(context.Background(), `SELECT host FROM nodes WHERE id = $1`, id).Scan(&host); err != nil || host != nil {
+		t.Errorf("folder stores an address: %v %v", host, err)
+	}
+}
+
 func TestProfileRules(t *testing.T) {
 	e := newEnv(t)
 	o := e.newOrg("prof")

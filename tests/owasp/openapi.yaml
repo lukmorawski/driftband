@@ -5,7 +5,7 @@
 openapi: 3.0.3
 info:
   title: Driftband API
-  version: "0.1"
+  version: "1.0"
   description: JSON API of the Driftband latency monitor. Sessions are cookies (dband_session).
 servers:
   - url: http://sut:8080
@@ -92,11 +92,11 @@ components:
         secrets:
           type: object
           properties:
-            bot_token: { type: string, example: "123456789:AAEhBP0av28AbCdEfGhIjKlMnOpQrStUvWx" }
+            bot_token: { type: string, example: "123456789:EXAMPLE-EXAMPLE-EXAMPLE-EXAMPLE" }
             webhook_url: { type: string, example: https://hooks.slack.com/services/T000/B000/x }
             password: { type: string, example: secret }
             client_secret: { type: string, example: secret }
-            api_token: { type: string, example: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef }
+            api_token: { type: string, example: "EXAMPLE-EXAMPLE-EXAMPLE-EXAMPLE" }
     Maintenance:
       type: object
       properties:
@@ -145,9 +145,11 @@ paths:
       requestBody: { content: { application/json: { schema: { $ref: "#/components/schemas/AcceptInvite" } } } }
       responses: { "200": { $ref: "#/components/responses/ok" } }
   /api/auth/invite-info:
-    get:
-      parameters:
-        - { name: token, in: query, required: true, schema: { type: string, example: abc } }
+    post:
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object, properties: { token: { type: string, example: abc } } }
       responses: { "200": { $ref: "#/components/responses/ok" } }
   /api/auth/config:
     get:
@@ -353,10 +355,9 @@ paths:
           application/json:
             schema: { type: object, properties: { role: { type: string, enum: [admin, member], example: member } } }
       responses: { "200": { $ref: "#/components/responses/ok" } }
-  /api/invites/{token}:
+  /api/invites/{id}:
     delete:
-      parameters:
-        - { name: token, in: path, required: true, schema: { type: string, example: abc } }
+      parameters: [{ $ref: "#/components/parameters/id" }]
       responses: { "200": { $ref: "#/components/responses/ok" } }
   /api/profiles:
     get:
@@ -506,6 +507,25 @@ paths:
     post:
       parameters: [{ $ref: "#/components/parameters/id" }]
       responses: { "200": { $ref: "#/components/responses/ok" } }
+  /api/nodes/{id}/report:
+    post:
+      parameters: [{ $ref: "#/components/parameters/id" }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                from: { type: integer, format: int64, example: 1767222000 }
+                to: { type: integer, format: int64, example: 1767225600 }
+                tz: { type: string, example: UTC }
+                file: { type: boolean, example: false }
+      responses:
+        "200":
+          description: the report as JSON (host, from, to, html); with file true, an HTML document sent as an attachment
+          content:
+            application/json: { schema: { type: object } }
+            text/html: { schema: { type: string } }
   /api/notify/events:
     get:
       parameters:

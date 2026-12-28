@@ -24,10 +24,12 @@ import (
 	"net/http"
 	"net/mail"
 	"net/smtp"
+	"net/textproto"
 	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -81,8 +83,8 @@ var (
 	tenantRe        = regexp.MustCompile(`^[A-Za-z0-9.-]{1,100}$`)
 )
 
-// validate checks a channel, merging secrets left empty from prev (an
-// update that does not resend a secret keeps the stored one).
+// validateChannel checks a channel, merging secrets left empty from prev
+// (an update that does not resend a secret keeps the stored one).
 func (a *App) validateChannel(c *channel, prev *channelSecrets) error {
 	c.Name = strings.TrimSpace(c.Name)
 	if c.Name == "" || len(c.Name) > 100 {
@@ -144,6 +146,9 @@ func (a *App) validateChannel(c *channel, prev *channelSecrets) error {
 		cfg.Host = strings.TrimSpace(cfg.Host)
 		if !hostnameRe.MatchString(cfg.Host) {
 			return errors.New("SMTP host is required")
+		}
+		if err := a.checkPublicHost(cfg.Host); err != nil {
+			return fmt.Errorf("SMTP host: %w", err)
 		}
 		if cfg.Port == 0 {
 			cfg.Port = 587
@@ -255,6 +260,30 @@ func (a *App) checkPublicURL(raw string) error {
 	return nil
 }
 
+// checkPublicHost refuses a mail server whose name or address is private.
+// A name that does not resolve right now is accepted: the connection is
+// checked again when it is made.
+func (a *App) checkPublicHost(host string) error {
+	if a.allowPrivateTargets || a.privateTargets {
+		return nil
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if !isPublicIP(ip) {
+			return errors.New("is a private or reserved address")
+		}
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	ips, _ := net.DefaultResolver.LookupIPAddr(ctx, host)
+	for _, ip := range ips {
+		if !isPublicIP(ip.IP) {
+			return errors.New("resolves to a private or reserved address")
+		}
+	}
+	return nil
+}
+
 func isPublicIP(ip net.IP) bool {
 	if ip == nil || ip.IsLoopback() || ip.IsPrivate() || ip.IsUnspecified() || ip.IsLinkLocalUnicast() ||
 		ip.IsLinkLocalMulticast() || ip.IsInterfaceLocalMulticast() || ip.IsMulticast() {
@@ -268,23 +297,31 @@ func isPublicIP(ip net.IP) bool {
 	return true
 }
 
+var errPrivateTarget = errors.New("refusing to connect to a private address")
+
+// dialer makes the outbound connections of notification channels
+// (webhooks, the Zabbix API, OAuth token endpoints, SMTP). Unless private
+// targets are allowed, an address that is not public is refused before the
+// connection is attempted, whatever the name resolved to at that moment.
+func (a *App) dialer(timeout time.Duration) *net.Dialer {
+	d := &net.Dialer{Timeout: timeout}
+	if a.allowPrivateTargets || a.privateTargets {
+		return d
+	}
+	d.Control = func(_, address string, _ syscall.RawConn) error {
+		host, _, err := net.SplitHostPort(address)
+		if err != nil || !isPublicIP(net.ParseIP(host)) {
+			return errPrivateTarget
+		}
+		return nil
+	}
+	return d
+}
+
 func (a *App) httpClient() *http.Client {
-	dialer := &net.Dialer{Timeout: 8 * time.Second}
 	tr := &http.Transport{
-		Proxy: nil,
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			conn, err := dialer.DialContext(ctx, network, addr)
-			if err != nil {
-				return nil, err
-			}
-			if !a.allowPrivateTargets && !a.privateTargets {
-				if tcp, ok := conn.RemoteAddr().(*net.TCPAddr); !ok || !isPublicIP(tcp.IP) {
-					conn.Close()
-					return nil, errors.New("refusing to connect to a private address")
-				}
-			}
-			return conn, nil
-		},
+		Proxy:                 nil,
+		DialContext:           a.dialer(8 * time.Second).DialContext,
 		TLSHandshakeTimeout:   8 * time.Second,
 		ResponseHeaderTimeout: 10 * time.Second,
 	}
@@ -418,44 +455,55 @@ func teamsCard(m alertMessage) map[string]any {
 
 // ----- email -----
 
+// sendMail delivers one message. Its errors are shown to the people who
+// manage the channel, so they carry the mail server's own replies and
+// otherwise fixed texts: never bytes of whatever else answered on that port.
 func (a *App) sendMail(ctx context.Context, c *channel, m alertMessage) error {
 	cfg := c.Config
 	addr := net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))
 	deadline, _ := ctx.Deadline()
-	dialer := &net.Dialer{Timeout: 10 * time.Second}
-	var conn net.Conn
-	var err error
-	tlsCfg := &tls.Config{ServerName: cfg.Host, MinVersion: tls.VersionTLS12}
-	if cfg.Security == "tls" {
-		conn, err = tls.DialWithDialer(dialer, "tcp", addr, tlsCfg)
-	} else {
-		conn, err = dialer.DialContext(ctx, "tcp", addr)
-	}
+	conn, err := a.dialer(10*time.Second).DialContext(ctx, "tcp", addr)
 	if err != nil {
-		return err
+		if errors.Is(err, errPrivateTarget) {
+			return errPrivateTarget
+		}
+		return errors.New("could not connect to the mail server")
 	}
 	_ = conn.SetDeadline(deadline)
+	tlsCfg := &tls.Config{ServerName: cfg.Host, MinVersion: tls.VersionTLS12}
+	if cfg.Security == "tls" {
+		tc := tls.Client(conn, tlsCfg)
+		if err := tc.HandshakeContext(ctx); err != nil {
+			conn.Close()
+			return tlsError(err)
+		}
+		conn = tc
+	}
 	cl, err := smtp.NewClient(conn, cfg.Host)
 	if err != nil {
 		conn.Close()
-		return err
+		return errors.New("the server did not answer as a mail server")
 	}
 	defer cl.Close()
 	if err := cl.Hello("driftband"); err != nil {
-		return err
+		return smtpError("greeting", err)
 	}
 	if cfg.Security == "starttls" {
 		if ok, _ := cl.Extension("STARTTLS"); !ok {
 			return errors.New("server does not offer STARTTLS")
 		}
 		if err := cl.StartTLS(tlsCfg); err != nil {
-			return err
+			var reply *textproto.Error
+			if errors.As(err, &reply) {
+				return smtpError("STARTTLS", err)
+			}
+			return tlsError(err)
 		}
 	}
 	switch cfg.Auth {
 	case "password":
 		if err := cl.Auth(loginOrPlainAuth{user: cfg.Username, pass: c.Secrets.Password}); err != nil {
-			return fmt.Errorf("authentication failed: %w", err)
+			return smtpError("authentication", err)
 		}
 	case "oauth2":
 		tok, err := a.oauthToken(ctx, cfg, c.Secrets.ClientSecret)
@@ -463,22 +511,22 @@ func (a *App) sendMail(ctx context.Context, c *channel, m alertMessage) error {
 			return fmt.Errorf("oauth2 token: %w", err)
 		}
 		if err := cl.Auth(xoauth2{user: cfg.Username, token: tok}); err != nil {
-			return fmt.Errorf("authentication failed: %w", err)
+			return smtpError("authentication", err)
 		}
 	}
 	from, _ := mail.ParseAddress(cfg.From)
 	if err := cl.Mail(from.Address); err != nil {
-		return err
+		return smtpError("sender", err)
 	}
 	for _, t := range cfg.To {
 		addr, _ := mail.ParseAddress(t)
 		if err := cl.Rcpt(addr.Address); err != nil {
-			return err
+			return smtpError("recipient", err)
 		}
 	}
 	w, err := cl.Data()
 	if err != nil {
-		return err
+		return smtpError("message", err)
 	}
 	var msg bytes.Buffer
 	subject := strings.NewReplacer("\r", " ", "\n", " ").Replace(m.Title)
@@ -486,12 +534,35 @@ func (a *App) sendMail(ctx context.Context, c *channel, m alertMessage) error {
 		from.String(), strings.Join(cfg.To, ", "), mime(subject), time.Now().Format(time.RFC1123Z))
 	msg.WriteString(strings.ReplaceAll(m.text(), "\n", "\r\n") + "\r\n") // the DATA writer dot-stuffs
 	if _, err := w.Write(msg.Bytes()); err != nil {
-		return err
+		return smtpError("message", err)
 	}
 	if err := w.Close(); err != nil {
-		return err
+		return smtpError("message", err)
 	}
-	return cl.Quit()
+	if err := cl.Quit(); err != nil {
+		return smtpError("closing", err)
+	}
+	return nil
+}
+
+// smtpError keeps the reply of the mail server (a relay that refuses the
+// sender, a rejected sign-in) and names only the step for anything else.
+func smtpError(step string, err error) error {
+	var reply *textproto.Error
+	if errors.As(err, &reply) {
+		return fmt.Errorf("%s: %d %s", step, reply.Code, firstLine(reply.Msg))
+	}
+	return errors.New(step + " failed")
+}
+
+// tlsError tells a certificate that was not accepted from any other
+// failure of the handshake.
+func tlsError(err error) error {
+	var cert *tls.CertificateVerificationError
+	if errors.As(err, &cert) {
+		return fmt.Errorf("TLS certificate not accepted: %v", cert.Err)
+	}
+	return errors.New("TLS handshake failed")
 }
 
 // mime encodes a header value as RFC 2047 when it is not plain ASCII.
@@ -644,9 +715,9 @@ func (a *App) sealChannel(c *channel) ([]byte, error) {
 	return a.sealer.sealFor(channelContext(c.OrgID), j)
 }
 
-// migrateChannelSecrets re-seals channels stored by older versions (settings
-// in clear, secrets sealed without a salt) in the current format. A row that
-// cannot be opened (SECRET_KEY changed) is left as it is and reported.
+// migrateChannelSecrets brings channels stored in an earlier format
+// (enc_version below 2) to the current one. A row that cannot be opened
+// (SECRET_KEY changed) is left as it is and reported.
 func (a *App) migrateChannelSecrets(ctx context.Context) {
 	rows, err := a.db.Query(ctx, `SELECT id, org_id, config, secret, enc_version FROM notify_channels WHERE enc_version < 2`)
 	if err != nil {
@@ -864,6 +935,15 @@ func (a *App) handleTestChannel(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "channel not found")
 		return
 	}
+	// A test makes this server connect and send on request, so an
+	// organization gets a budget of them.
+	testKey := "notify-test:" + strconv.FormatInt(u.OrgID, 10)
+	if a.limiter.blocked(testKey, maxChannelTests) {
+		a.audit(ctx, u, clientIP(r), "denied.notify.channel_test", "too many test messages")
+		writeErr(w, http.StatusTooManyRequests, "too many test messages, try again later")
+		return
+	}
+	a.limiter.fail(testKey)
 	m := alertMessage{Event: "test", Title: "Driftband test notification", Neutral: true,
 		Lines: []string{"Channel \"" + c.Name + "\" works.", "Sent by " + u.Email + "."}, Link: a.appURL}
 	derr := a.deliver(ctx, c, m)

@@ -2,8 +2,8 @@
 # Backend stage of the test suite: formatting, go vet, the whole Go test
 # suite with coverage (security tests included, see SECURITY-TESTING.md),
 # gosec static analysis and govulncheck against the Go vulnerability
-# database. Needs only Docker. Output goes to the directory given as $1
-# (default: ./reports/backend).
+# database. Needs Docker and python3. Output goes to the directory given as
+# $1 (default: ./reports/backend).
 #
 #   scripts/test-backend.sh [outdir]
 #
@@ -16,6 +16,7 @@ OUT=${1:-reports/backend}
 mkdir -p "$OUT"
 OUT=$(cd "$OUT" && pwd)
 GO_IMAGE=golang:1.27-alpine
+. scripts/tools.sh
 status=0
 
 gorun() {
@@ -53,9 +54,9 @@ fi
 echo "==> gosec (static analysis)"
 # gosec is compiled for the run, and two of its dependencies need about
 # 2 GB each to compile: one package at a time (-p=1) and an eager garbage
-# collector (GOGC) keep that within a small VM's memory.
+# collector (GOGC) keep the build within a few gigabytes of memory.
 gorun -e GOTOOLCHAIN=auto -e GOMAXPROCS=2 -e GOGC=50 -e GOFLAGS="-buildvcs=false -p=1" "$GO_IMAGE" sh -c \
-  'go run github.com/securego/gosec/v2/cmd/gosec@latest -fmt json -out /src/.gosec.json ./... ; true' > "$OUT/gosec.log" 2>&1 || true
+  'go run "github.com/securego/gosec/v2/cmd/gosec@$1" -fmt json -out /src/.gosec.json ./... ; true' sh "$GOSEC_VERSION" > "$OUT/gosec.log" 2>&1 || true
 if [ -f backend/.gosec.json ]; then
   mv backend/.gosec.json "$OUT/gosec.json"
   python3 - "$OUT/gosec.json" <<'EOF' | tee "$OUT/gosec.txt"
@@ -71,7 +72,7 @@ else
 fi
 
 echo "==> govulncheck (Go vulnerability database)"
-if gorun -e GOTOOLCHAIN=auto "$GO_IMAGE" go run golang.org/x/vuln/cmd/govulncheck@latest ./... > "$OUT/govulncheck.txt" 2>&1; then
+if gorun -e GOTOOLCHAIN=auto "$GO_IMAGE" go run "golang.org/x/vuln/cmd/govulncheck@$GOVULNCHECK_VERSION" ./... > "$OUT/govulncheck.txt" 2>&1; then
   echo "ok: no known vulnerabilities in the binary's call graph"
 else
   echo "findings (see govulncheck.txt):"; grep -E '^Vulnerability|^ +[A-Z]' "$OUT/govulncheck.txt" | head -20

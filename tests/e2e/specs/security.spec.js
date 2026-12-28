@@ -46,9 +46,12 @@ test.describe("browser security @security", () => {
       const r = await page.request.post("/api/nodes", { data: { kind: "host", name: p, host: "192.0.2." + (i + 1), description: XSS[(i + 1) % XSS.length], parent_id: folder.id } });
       expect(r.ok()).toBeTruthy();
     }
-    await page.request.post("/api/profiles", { data: { name: XSS[1], interval_s: 60, ping_count: 5, packet_size: 56, is_default: false } });
-    await page.request.post("/api/notify/channels", { data: { name: XSS[0], kind: "slack", config: {}, secrets: { webhook_url: "https://hooks.slack.com/services/T000/B000/x" } } });
-    await page.request.post("/api/notify/rules", { data: { name: XSS[3], enabled: true, node_id: null, metric: "loss", threshold: 50, recover_threshold: 10, for_minutes: 2, recover_minutes: 2, notify_recovery: true, repeat_minutes: 0, flap_transitions: 4, flap_window_minutes: 60, channel_ids: [] } });
+    const prof = await page.request.post("/api/profiles", { data: { name: XSS[1], interval_s: 60, ping_count: 5, packet_size: 56, is_default: false } });
+    expect(prof.ok(), await prof.text()).toBeTruthy();
+    const ch = await page.request.post("/api/notify/channels", { data: { name: XSS[0], kind: "slack", config: {}, secrets: { webhook_url: "https://hooks.slack.com/services/T000/B000/x" } } });
+    expect(ch.ok(), await ch.text()).toBeTruthy();
+    const rule = await page.request.post("/api/notify/rules", { data: { name: XSS[3], enabled: true, node_id: null, metric: "loss", threshold: 50, recover_threshold: 10, for_minutes: 2, recover_minutes: 2, notify_recovery: true, repeat_minutes: 0, flap_transitions: 4, flap_window_minutes: 60, channel_ids: [(await ch.json()).id] } });
+    expect(rule.ok(), await rule.text()).toBeTruthy();
     const errors = watchConsole(page);
     await page.reload();
     // folders start closed: opening this one shows its four hosts
@@ -60,11 +63,15 @@ test.describe("browser security @security", () => {
     await expect(page.locator(".chart-card")).toHaveCount(4);
     const labels = (await page.locator(".chart-card .label-line").allTextContents()).join("\n");
     for (const p of XSS) expect(labels).toContain(p);
-    for (const tab of ["profiles", "notifications", "audit"]) {
-      await page.goto("/#/settings?tab=" + tab);
-      await page.waitForLoadState("networkidle");
-    }
-    await expect(page.locator("main")).toContainText(XSS[3]);
+    // every place that lists them shows the payload as the text it is
+    const card = (title) => page.locator(".card", { has: page.locator("h2", { hasText: title }) });
+    await page.goto("/#/settings?tab=profiles");
+    await expect(card("Probe profiles").locator("tbody")).toContainText(XSS[1]);
+    await page.goto("/#/settings?tab=notifications");
+    await expect(card("Channels").locator("tbody")).toContainText(XSS[0]);
+    await expect(card("Alert rules").locator("tbody")).toContainText(XSS[3]);
+    await page.goto("/#/settings?tab=audit");
+    await expect(card("Audit log").locator("tbody")).toContainText(XSS[3]);
     await page.goto("/#/dashboard");
     await page.locator(".tree-row").first().hover();
     await page.locator(".tree-row").first().locator('.trow-actions button[title="Edit"]').click({ force: true });
@@ -211,7 +218,7 @@ test.describe("browser security @security", () => {
     }
     expect((await a.get("/api/admin/orgs")).status()).toBe(403);
     expect((await a.get("/api/admin/audit")).status()).toBe(403);
-    // the victim's data is untouched and the attempts are not in the victim's log
+    // the victim's data is untouched
     const tree = await (await page.request.get("/api/tree")).json();
     expect(tree[0].name).toBe("secret-host");
     expect(victim.me.role).toBe("owner");

@@ -1,5 +1,5 @@
 import { api } from "../api.js";
-import { h, clear, toast, currentTheme, toggleTheme, icons } from "../ui.js";
+import { h, clear, toast } from "../ui.js";
 import { webauthnSupported, getAssertion, webauthnError } from "../webauthn.js";
 import { captcha, CAPTCHA_WAIT } from "../turnstile.js";
 
@@ -17,7 +17,7 @@ function field(label, input) {
 function authShell(...kids) {
   return h("div.auth-wrap",
     h("div.auth-card.card",
-      h("div.auth-brand", h("span.dot", { class: "dot", style: "width:12px;height:12px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 4px color-mix(in srgb,var(--accent) 16%,transparent),0 0 16px 2px var(--accent)" }), "Driftband"),
+      h("div.auth-brand", h("span.dot", { style: "width:12px;height:12px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 4px color-mix(in srgb,var(--accent) 16%,transparent),0 0 16px 2px var(--accent)" }), "Driftband"),
       ...kids,
     ),
   );

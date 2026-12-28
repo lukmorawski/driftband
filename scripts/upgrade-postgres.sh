@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env sh
 # Moves the Driftband database to the PostgreSQL major version named in
 # docker-compose.yml: dumps the running (old) server, starts the new one
 # with an empty data directory, restores the dump and compares the row

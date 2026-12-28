@@ -143,9 +143,10 @@ func parseKey(s string) ([]byte, error) {
 	return nil, fmt.Errorf("SECRET_KEY must be 32 bytes, hex or base64 encoded")
 }
 
-// seal and open are the format before salted records (the master key used
-// directly). They remain for reading rows written by older versions, which
-// are re-sealed with sealFor at startup, and for the tests of that upgrade.
+// seal and open are the record format without a per-record salt (the
+// master key used directly). They remain for reading rows of enc_version 1,
+// which are re-sealed with sealFor at startup, and for the tests of that
+// step.
 func (s *sealer) seal(plain []byte) ([]byte, error) {
 	nonce := make([]byte, s.aead.NonceSize())
 	if _, err := rand.Read(nonce); err != nil {

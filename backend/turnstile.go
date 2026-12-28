@@ -44,7 +44,7 @@ type captchaPass struct {
 
 const (
 	turnstileVerifyURL = "https://challenges.cloudflare.com/turnstile/v0/siteverify"
-	// The origin the widget's script and frame are loaded from (see appCSP).
+	// The origin the widget's script and frame are loaded from (see cspAppTurnstile).
 	turnstileOrigin = "https://challenges.cloudflare.com"
 	captchaPassTTL  = 5 * time.Minute
 )

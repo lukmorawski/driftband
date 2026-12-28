@@ -78,6 +78,9 @@ func (a *App) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "host address must be an IP address or a host name")
 		return
 	}
+	if in.Kind == "folder" {
+		in.Host = "" // a folder has no address
+	}
 	if len(in.Name) > 200 || len(in.Description) > 500 {
 		writeErr(w, http.StatusBadRequest, "name or description too long")
 		return
@@ -141,6 +144,9 @@ func (a *App) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 	if kind == "host" && !validHostAddr(in.Host) {
 		writeErr(w, http.StatusBadRequest, "host address must be an IP address or a host name")
 		return
+	}
+	if kind == "folder" {
+		in.Host = "" // a folder has no address
 	}
 	if len(in.Name) > 200 || len(in.Description) > 500 {
 		writeErr(w, http.StatusBadRequest, "name or description too long")

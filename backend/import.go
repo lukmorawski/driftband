@@ -100,6 +100,8 @@ var binarySignatures = []struct{ sig, what string }{
 	{"\x89PNG", "an image"}, {"GIF8", "an image"}, {"\xff\xd8\xff", "an image"},
 }
 
+var includeRe = regexp.MustCompile(`(?m)^\s*@include`)
+
 var targetsHeaderRe = regexp.MustCompile(`(?mi)^\s*\*{3}\s*targets\s*\*{3}\s*$`)
 
 // checkImportText accepts only a plain-text SmokePing configuration: no
@@ -224,7 +226,7 @@ func (a *App) handleImportSmokeping(w http.ResponseWriter, r *http.Request) {
 	if dynamic > 0 {
 		warnings = append(warnings, fmt.Sprintf("%d DYNAMIC hosts were skipped", dynamic))
 	}
-	if regexp.MustCompile(`(?m)^\s*@include`).MatchString(cfg) {
+	if includeRe.MatchString(cfg) {
 		warnings = append(warnings, "@include lines are not followed; paste included Targets files separately")
 	}
 

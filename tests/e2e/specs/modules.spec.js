@@ -169,22 +169,22 @@ test.describe("frontend modules @unit", () => {
       const out = {};
       try { await api.me(); } catch (e) { out.me = { status: e.status, msg: e.message }; }
       try { await api.login({ email: "nobody@e2e.test", password: "wrong-wrong" }); } catch (e) { out.login = { status: e.status, msg: e.message }; }
-      try { await api.get("/api/does-not-exist"); } catch (e) { out.unknown = { status: e.status }; }
+      try { await api.inviteInfo("no-such-invitation"); } catch (e) { out.invite = { status: e.status, msg: e.message }; }
       return out;
     });
     expect(r.me).toEqual({ status: 401, msg: "not authenticated" });
     expect(r.login).toEqual({ status: 401, msg: "invalid email or password" });
-    expect(r.unknown.status).toBe(404);
+    expect(r.invite).toEqual({ status: 410, msg: "invite invalid, used, or expired" });
   });
 
   test("ui.js avatar() and the webauthn.js helpers", async ({ page }) => {
     const r = await page.evaluate(async () => {
       const ui = await import("/js/ui.js");
       const wa = await import("/js/webauthn.js");
-      const a = ui.avatar({ id: 7, email: "ada.nowak@example.com", first_name: "", last_name: "" }, 40);
-      const b = ui.avatar({ id: 7, email: "x@example.com", first_name: "Jan", last_name: "Kowalski", avatar: "abc123" }, 32);
+      const a = ui.avatar({ id: 7, email: "ada.north@example.com", first_name: "", last_name: "" }, 40);
+      const b = ui.avatar({ id: 7, email: "x@example.com", first_name: "Jane", last_name: "Keller", avatar: "abc123" }, 32);
       const c = ui.avatar({ id: 1, email: "x@example.com", first_name: "<img src=x onerror=alert(1)>", last_name: "" });
-      const same = ui.avatar({ id: 9, email: "ada.nowak@example.com" }, 40);
+      const same = ui.avatar({ id: 9, email: "ada.north@example.com" }, 40);
       return {
         aText: a.textContent, aWidth: a.style.width, aImg: !!a.querySelector("img"), aBg: a.style.background, sameBg: same.style.background,
         bSrc: b.querySelector("img").getAttribute("src"), bText: b.textContent, cHtml: c.innerHTML, cKids: c.children.length,

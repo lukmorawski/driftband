@@ -188,7 +188,7 @@ const fmtDur = (s) => { s = Math.round(s); if (s < 60) return s + " s"; if (s < 
 // buildChartCard(meta) -> { el, load(from, to, incremental), destroy() }
 // meta.fetch(from, to, opts) returns a /api/series response {step, since, points, stats}.
 export function buildChartCard(meta) {
-  const chartEl = h("div.chart", { style: `height:${meta.height || 220}px` }, h("div.placeholder", { style: "min-height:0;border:0" }, "loading..."));
+  const chartEl = h("div.chart", { style: `height:${meta.height || 220}px` }, h("div.placeholder", { style: "min-height:0;border:0" }, "Loading..."));
   const status = h("span.status");
   const lgRtt = h("div.lg-line.lg-rtt"), lgLoss = h("div.lg-line.lg-loss-stats"), lgCursor = h("div.lg-cursor");
   const lgBands = h("div.lg-bands"), lgBar = h("div.bar");
@@ -374,7 +374,7 @@ export function buildChartCard(meta) {
     const sent2 = meta.pings || s.now_sent || 20;
     spRtt.innerHTML = `<span class="spk">median rtt:</span> ${f(avg)} ms avg   ${f(mx)} ms max   ${f(mn)} ms min   ${f(now)} ms now   ${f(sd)} ms sd`;
     spLoss.innerHTML = `<span class="spk">packet loss:</span> ${lp.toFixed(2)} % avg   ${(lossMax * 100).toFixed(2)} % max   ${(lossMin * 100).toFixed(2)} % min   ${nowLoss.toFixed(2)} % now`;
-    spColors.replaceChildren(h("span.spk", "loss color:"), " ",
+    spColors.replaceChildren(h("span.spk", "loss colour:"), " ",
       ...spLossBins(sent2).flatMap((b) => [h("span.sp-sq", { style: `background:${b.c}` }), b.label + "  "]));
     spProbe.innerHTML = `<span class="spk">probe:</span> ${sent2} ICMP Echo Pings (${meta.packet || 56} Bytes) every ${meta.interval || 60}s`;
   }

@@ -23,16 +23,18 @@ const LIMITS_STRICT = () => LIMITS.test_instance && !LIMITS.exempt;
 export function renderSettings(mount, ctx) {
   clear(mount);
   LIMITS = { ...LIMITS, ...(ctx.me.limits || {}) };
-  let tab = ctx.tab || "account";
   const canManage = ctx.me.role === "owner" || ctx.me.role === "admin";
+  // The audit log is for the people who manage the organization.
+  const tabs = TABS.filter((t) => t.id !== "audit" || canManage);
+  let tab = tabs.some((t) => t.id === ctx.tab) ? ctx.tab : "account";
 
-  const tabsEl = h("div.tabs", ...TABS.map((t) =>
+  const tabsEl = h("div.tabs", ...tabs.map((t) =>
     h("button", { class: t.id === tab ? "active" : "", onclick: () => { tab = t.id; draw(); } }, t.label)));
   const body = h("div");
   mount.append(h("div.section-title", h("h2", "Settings")), tabsEl, body);
 
   function draw() {
-    [...tabsEl.children].forEach((b, i) => b.className = TABS[i].id === tab ? "active" : "");
+    [...tabsEl.children].forEach((b, i) => b.className = tabs[i].id === tab ? "active" : "");
     clear(body);
     if (tab === "account") accountTab(body, ctx);
     else if (tab === "team") teamTab(body, ctx, canManage);
@@ -88,7 +90,7 @@ function accountTab(body, ctx) {
     file.value = "";
     picErr.textContent = "";
     if (!f) return;
-    if (!AVATAR_TYPES.includes(f.type)) { picErr.textContent = "Only JPEG, PNG, GIF and WebP pictures are accepted."; return; }
+    if (!AVATAR_TYPES.includes(f.type)) { picErr.textContent = "only JPEG, PNG, GIF and WebP pictures are accepted"; return; }
     if (f.size > AVATAR_MAX) { picErr.textContent = "The picture is larger than 5 MB."; return; }
     try {
       const data = await new Promise((ok, fail) => {
@@ -160,7 +162,7 @@ function accountTab(body, ctx) {
 
   // change password
   const cur = h("input", { type: "password", placeholder: "Current password", autocomplete: "current-password" });
-  const nw = h("input", { type: "password", placeholder: "New password (8+ chars)", autocomplete: "new-password" });
+  const nw = h("input", { type: "password", placeholder: "New password (at least 8 characters)", autocomplete: "new-password" });
   const nw2 = h("input", { type: "password", placeholder: "Repeat new password", autocomplete: "new-password" });
   const pErr = h("p.error-text");
   const pwCard = h("div.card",
@@ -275,7 +277,7 @@ function accountTab(body, ctx) {
       h("div.spread",
         h("h2", "Two-factor authentication"),
         on ? h("span.badge.ok", "enabled") : h("span.badge.muted", "off")),
-      h("p.sub", "Signing in asks for your password and then one of the methods below. Enroll more than one, so a lost phone or key does not lock you out."),
+      h("p.sub", "Signing in asks for your password and then one of the methods below. Enrol more than one, so a lost phone or key does not lock you out."),
       methodRow("Authenticator app", "Time-based one-time codes (TOTP): Google Authenticator, Aegis, 1Password and hardware TOTP tokens.",
         ctx.me.totp_enabled ? h("span.badge.ok", "on") : h("span.badge.muted", "off"),
         ctx.me.totp_enabled
@@ -299,7 +301,7 @@ function accountTab(body, ctx) {
     const qr = qrcode(0, "M");
     qr.addData(setup.otpauth);
     qr.make();
-    const img = h("img", { src: qr.createDataURL(5, 20), alt: "TOTP enrollment QR code", style: "display:block;margin:0 auto;border-radius:8px;width:220px;height:220px;image-rendering:pixelated" });
+    const img = h("img", { src: qr.createDataURL(5, 20), alt: "TOTP enrolment QR code", style: "display:block;margin:0 auto;border-radius:8px;width:220px;height:220px;image-rendering:pixelated" });
     const secret = h("input", { type: "text", value: setup.secret, readonly: true, style: "font-family:var(--mono)" });
     const code = h("input", { type: "text", inputmode: "numeric", maxlength: "6", placeholder: "123456", autocomplete: "one-time-code" });
     const mErr = h("p.error-text");
@@ -340,8 +342,9 @@ async function teamTab(body, ctx, canManage) {
       ? "People in your organization, how they protect their sign-in and when they last signed in."
       : "People in your organization."));
     // Owners can remove anyone but themselves; admins can remove members only.
-    // Owners and admins switch others between admin and member (not the owner, not themselves).
-    const canChangeRole = (u) => canManage && !u.self && u.role !== "owner";
+    // Owners and admins switch others between admin and member (not the owner,
+    // not themselves); the role of an admin is changed by the owner only.
+    const canChangeRole = (u) => canManage && !u.self && u.role !== "owner" && !(ctx.me.role === "admin" && u.role === "admin");
     const roleSelect = (u) => {
       const s = h("select", { style: "width:auto;padding:5px 8px;font-size:12.5px", "aria-label": "Role of " + u.email },
         h("option", { value: "admin" }, "admin"), h("option", { value: "member" }, "member"));
@@ -406,7 +409,7 @@ async function teamTab(body, ctx, canManage) {
           h("td", h("span.badge" + (inv.role !== "member" ? ".accent" : ""), inv.role)),
           h("td", status),
           canManage ? h("td", { style: "text-align:right" }, (!inv.used && !inv.expired)
-            ? h("button.btn.sm.ghost", { onclick: async () => { try { await api.revokeInvite(inv.token); await refreshInvites(); } catch (e) { toast(e.message, "err"); } } }, "Revoke") : null) : null,
+            ? h("button.btn.sm.ghost", { onclick: async () => { try { await api.revokeInvite(inv.id); await refreshInvites(); } catch (e) { toast(e.message, "err"); } } }, "Revoke") : null) : null,
         );
       })));
     invitesBox.append(tbl);
@@ -415,9 +418,9 @@ async function teamTab(body, ctx, canManage) {
   function showInviteLink(inv) {
     const url = inviteUrl(inv.token);
     const input = h("input", { type: "text", value: url, readonly: true });
-    modal("Invite link created", "Share this link. It expires in 48 hours and works once.",
+    const m = modal("Invite link created", "Share this link. It expires in 48 hours and works once.",
       [h("div.copyfield", input, h("button.btn.primary", { onclick: () => copy(url) }, "Copy"))],
-      [h("button.btn.primary", { onclick: () => document.querySelector(".modal-back").remove() }, "Done")]);
+      [h("button.btn.primary", { onclick: () => m.close() }, "Done")]);
   }
 
   try { await refreshUsers(); await refreshInvites(); }

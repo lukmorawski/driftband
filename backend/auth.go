@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +14,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/crypto/argon2"
@@ -27,12 +30,22 @@ const (
 	argonSaltLen = 16
 )
 
+// hashSlots bounds how many passwords are hashed at once: every hash takes
+// argonMemory, and sign-in and registration are open to anyone.
+var hashSlots = make(chan struct{}, 4)
+
+func argonKey(pw string, salt []byte, time, memory uint32, threads uint8, keyLen uint32) []byte {
+	hashSlots <- struct{}{}
+	defer func() { <-hashSlots }()
+	return argon2.IDKey([]byte(pw), salt, time, memory, threads, keyLen)
+}
+
 func hashPassword(pw string) (string, error) {
 	salt := make([]byte, argonSaltLen)
 	if _, err := rand.Read(salt); err != nil {
 		return "", err
 	}
-	key := argon2.IDKey([]byte(pw), salt, argonTime, argonMemory, argonThreads, argonKeyLen)
+	key := argonKey(pw, salt, argonTime, argonMemory, argonThreads, argonKeyLen)
 	return fmt.Sprintf("$argon2id$v=%d$m=%d,t=%d,p=%d$%s$%s",
 		argon2.Version, argonMemory, argonTime, argonThreads,
 		base64.RawStdEncoding.EncodeToString(salt),
@@ -57,7 +70,7 @@ func verifyPassword(pw, encoded string) bool {
 	if err != nil {
 		return false
 	}
-	got := argon2.IDKey([]byte(pw), salt, t, mem, uint8(p), uint32(len(want)))
+	got := argonKey(pw, salt, t, mem, uint8(p), uint32(len(want)))
 	return subtle.ConstantTimeCompare(got, want) == 1
 }
 
@@ -73,22 +86,41 @@ func randomToken() string {
 
 // ----- validation -----
 
+// validEmail accepts something@something of a sane length without spaces
+// or control characters. Whether the address exists is not checked.
 func validEmail(s string) bool {
 	s = strings.TrimSpace(s)
 	at := strings.IndexByte(s, '@')
-	return at > 0 && at < len(s)-1 && !strings.ContainsAny(s, " \t\n")
+	if at <= 0 || at >= len(s)-1 || len(s) > maxEmailLen {
+		return false
+	}
+	return !strings.ContainsFunc(s, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) })
 }
 
 func validPassword(s string) bool { return len(s) >= 8 && len(s) <= 200 }
 
+const (
+	maxEmailLen   = 254
+	maxOrgNameLen = 100
+	passwordRule  = "a password of 8 to 200 characters"
+)
+
 // ----- session creation -----
+
+// sessionKey is what the sessions table holds for a session token: its
+// SHA-256, so a copy of the database does not contain usable sessions.
+// The token is 32 random bytes; a plain digest is enough.
+func sessionKey(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
+}
 
 func (a *App) createSession(ctx context.Context, w http.ResponseWriter, r *http.Request, userID int64) error {
 	token := randomToken()
 	expires := time.Now().Add(30 * 24 * time.Hour)
 	_, err := a.db.Exec(ctx,
 		`INSERT INTO sessions (token, user_id, expires_at) VALUES ($1,$2,$3)`,
-		token, userID, expires)
+		sessionKey(token), userID, expires)
 	if err != nil {
 		return err
 	}
@@ -112,20 +144,34 @@ func (a *App) handleRegisterOrg(w http.ResponseWriter, r *http.Request) {
 	}
 	in.OrgName = strings.TrimSpace(in.OrgName)
 	in.Email = strings.ToLower(strings.TrimSpace(in.Email))
+	if len(in.Email) > maxEmailLen {
+		in.Email = "" // not an address; keeps it out of the logs below
+	}
+	ip := clientIP(r)
 	// A platform administrator can close the instance to new organizations;
 	// people then join only through invitations.
 	if !a.registrationOpen(r.Context()) {
-		a.auditSystem(r.Context(), in.Email, clientIP(r), "denied.org.create", "creating organizations is turned off")
+		a.auditSystem(r.Context(), in.Email, ip, "denied.org.create", "creating organizations is turned off")
 		writeErr(w, http.StatusForbidden, "creating organizations is turned off on this instance")
+		return
+	}
+	// Every attempt counts, also one that ends with "email already in use":
+	// the form must not be a quick way to learn who has an account, nor to
+	// fill the instance with organizations.
+	regKey := "register-ip:" + ip
+	if a.registrationLimit > 0 && a.limiter.blocked(regKey, a.registrationLimit) {
+		a.auditSystem(r.Context(), in.Email, ip, "denied.org.create", "too many new organizations from this address")
+		writeErr(w, http.StatusTooManyRequests, "too many new organizations from this address, try again later")
 		return
 	}
 	if !a.checkCaptcha(w, r, in.TurnstileToken, "", in.Email) {
 		return
 	}
-	if in.OrgName == "" || !validEmail(in.Email) || !validPassword(in.Password) {
-		writeErr(w, http.StatusBadRequest, "organization name, valid email and 8+ char password required")
+	if in.OrgName == "" || len(in.OrgName) > maxOrgNameLen || !validEmail(in.Email) || !validPassword(in.Password) {
+		writeErr(w, http.StatusBadRequest, "an organization name (up to 100 characters), a valid email address and "+passwordRule+" are required")
 		return
 	}
+	a.limiter.fail(regKey)
 	ph, err := hashPassword(in.Password)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "hash failed")
@@ -176,7 +222,7 @@ func (a *App) handleRegisterOrg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	a.auditAnon(ctx, orgID, in.Email, clientIP(r), "org.create", "organization "+in.OrgName)
+	a.auditAnon(ctx, orgID, in.Email, ip, "org.create", "organization "+in.OrgName)
 	if err := a.createSession(ctx, w, r, userID); err != nil {
 		writeErr(w, http.StatusInternalServerError, "session failed")
 		return
@@ -228,7 +274,7 @@ func (a *App) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		// Unknown email: still pay for one hash so response time does not
 		// reveal which emails have accounts. No org to file it under, so it
-		// goes to the server log only.
+		// goes to the system log.
 		verifyPassword(in.Password, dummyHash)
 		a.limiter.fail(ipKey, acctKey)
 		a.auditSystem(ctx, in.Email, ip, "auth.login_failed", "unknown email")
@@ -324,8 +370,11 @@ func (a *App) secondFactor(w http.ResponseWriter, r *http.Request, acct account,
 			if opts, err := a.webauthnLoginOptions(r, wu); err == nil {
 				methods = append(methods, "webauthn")
 				out["webauthn"] = opts
-			} else if !hasTotp {
-				out["error"] = err.Error()
+			} else {
+				log.Printf("auth: security key challenge for user %d: %v", acct.userID, err)
+				if !hasTotp {
+					out["error"] = "security keys cannot be used right now; try again in a moment"
+				}
 			}
 		}
 		if len(methods) == 0 && wu.broken > 0 {
@@ -374,7 +423,7 @@ func (a *App) secondFactor(w http.ResponseWriter, r *http.Request, acct account,
 
 func (a *App) handleLogout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(sessionCookie); err == nil {
-		_, _ = a.db.Exec(r.Context(), `DELETE FROM sessions WHERE token = $1`, c.Value)
+		_, _ = a.db.Exec(r.Context(), `DELETE FROM sessions WHERE token = $1`, sessionKey(c.Value))
 	}
 	a.audit(r.Context(), userFrom(r), clientIP(r), "auth.logout", "")
 	clearSessionCookie(w, a.isHTTPS(r))
@@ -425,7 +474,7 @@ func (a *App) handleAcceptInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !validEmail(in.Email) || !validPassword(in.Password) {
-		writeErr(w, http.StatusBadRequest, "valid email and 8+ char password required")
+		writeErr(w, http.StatusBadRequest, "a valid email address and "+passwordRule+" are required")
 		return
 	}
 
@@ -486,13 +535,21 @@ func (a *App) handleAcceptInvite(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-// inviteInfo lets the accept page show which org/role an invite is for.
+// handleInviteInfo lets the accept page show which organization and role an
+// invite is for. The token comes in the body: it is a credential, and an
+// address would leave it in logs.
 func (a *App) handleInviteInfo(w http.ResponseWriter, r *http.Request) {
-	token := r.URL.Query().Get("token")
+	var in struct {
+		Token string `json:"token"`
+	}
+	if err := readJSON(r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid body")
+		return
+	}
 	var orgName, role string
 	err := a.db.QueryRow(r.Context(), `
 		SELECT o.name, i.role FROM invites i JOIN organizations o ON o.id = i.org_id
-		WHERE i.token = $1 AND i.used_at IS NULL AND i.expires_at > now()`, token).
+		WHERE i.token = $1 AND i.used_at IS NULL AND i.expires_at > now()`, in.Token).
 		Scan(&orgName, &role)
 	if err != nil {
 		writeErr(w, http.StatusGone, "invite invalid, used, or expired")

@@ -6,10 +6,80 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-28
+
+Host reports, and hardening of the application, its defaults and the
+release pipeline: more than twenty security improvements, each covered by
+tests. Two changes need a look before upgrading; they are in bold.
+
+### Added
+- Reports: the Report button of a host on the dashboard asks for a period
+  (five minutes to 366 days) and opens a page about it, with the way back
+  to the dashboard above. The report holds the availability, packet loss
+  and round-trip times of the period, how long the host was unreachable,
+  lost packets or answered slowly, every incident with its start, end and
+  duration, a chart, a breakdown by hour, day or week, and the alerts
+  sent, maintenance windows and routes traced in that time. It can be
+  printed, and saved as one HTML file that needs nothing else to be read
+  or sent on. Everyone in the organization can create reports; each is
+  noted in the audit log.
+
+### Security
+- The mail server of an email channel must have a public address, like
+  the address of a webhook, unless `NOTIFY_PRIVATE_TARGETS=yes`. The rule
+  applies when a channel is saved and before every connection. **If your
+  mail relay has a private address, set `NOTIFY_PRIVATE_TARGETS=yes`
+  before you upgrade**: without it the channel stops delivering, with
+  "refusing to connect to a private address" in the notification history.
+- Connections of notification channels to a private address are refused
+  before they are attempted. "Send test" has a budget of 30 messages per
+  organization in 15 minutes, and a failed mail delivery reports the mail
+  server's own reply or a fixed text.
+- Invitation tokens travel in request bodies only, and an invitation is
+  revoked by its number. The request log of the application leaves out
+  query strings.
+- The role of an admin is changed by the owner only.
+- The audit log of an organization is read by its owners and admins.
+- Probe profiles are created, changed and deleted by owners and admins;
+  members read them.
+- One client address can create at most 10 organizations in 15 minutes
+  (`REGISTRATION_LIMIT`, `0` for no limit); the name and the email of a
+  new account have a maximum length, and at most four passwords are hashed
+  at a time.
+- Sessions are stored as SHA-256 digests of their tokens. Open sessions
+  carry over: nobody is signed out by the upgrade.
+- Clients that came over HTTPS get `Strict-Transport-Security`.
+- The one-year cache lifetime of stamped assets applies to files that
+  exist, not to the page served for an unknown path.
+
+### Changed
+- `docker-compose.yml` publishes port 8080 on `127.0.0.1` instead of every
+  interface, which is where a reverse proxy on the same machine connects.
+  **If a proxy on another host, or people directly, reach the application
+  on that port, set `BIND_ADDRESS` in `.env`** to the address of the
+  interface they use (Reverse proxy and HTTPS in the configuration guide).
+- API: `POST /api/auth/invite-info` takes the token in the body (it was a
+  GET with a query parameter); `DELETE /api/invites/{id}` takes the
+  invitation's number, which `GET /api/invites` and `POST /api/invites`
+  now return; an invitation with a role other than `admin` or `member` is
+  refused instead of being created for a member.
+- The release workflow moves the tags `X.Y`, `X` and `latest` only to the
+  newest release of their line, refuses a tag that is not on `main`,
+  publishes for each platform the build that was smoke-tested, reads the
+  Docker Hub credentials from an environment limited to version tags, and
+  repeats the check of a new signature until the registry lists it.
+- Zabbix template 7.0-2: the description of the item names the `route`
+  field.
+- The scanners of the test suite (Trivy, gitleaks, OWASP ZAP, gosec,
+  govulncheck) run at pinned versions (`scripts/tools.sh`), and gitleaks
+  scans the test files like every other file.
+- Wording in the interface: one spelling throughout, "host or folder" in
+  the dashboard dialogs, clearer messages about passwords. Date and time
+  fields follow the theme.
+
 ### Fixed
-- The release workflow checked the signature of a new image before the
-  registry listed it and reported a failure although the image was
-  signed. The check is now repeated for a few minutes.
+- A folder no longer stores an address sent with it.
+- Signing out drew the sign-in page twice.
 
 ## [0.3.1] - 2026-12-27
 
@@ -20,7 +90,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 - The image is rebuilt with the current Alpine 3.25 packages, which brings
-  the fixes of BusyBox published after 0.3.0. Nothing in Driftband's own
+  the fixes for BusyBox published after 0.3.0. Nothing in Driftband's own
   code was affected.
 
 ### Changed
@@ -63,7 +133,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and x/text 0.45.0.
 
 ### Security
-- The image is built with Go 1.27.5, which brings the fixes of the Go
+- The image is built with Go 1.27.5, which brings the fixes for the Go
   standard library published after 0.2.1. None of them was reachable from
   Driftband's code.
 
@@ -71,7 +141,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 - The image is rebuilt on Alpine 3.25 with the current packages, which
-  brings the security fixes of OpenSSL and BusyBox that came out after
+  brings the security fixes for OpenSSL and BusyBox that came out after
   0.2.0. Nothing in Driftband's own code was affected.
 
 ### Changed
@@ -81,14 +151,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `scripts/upgrade-postgres.sh` before the next `docker compose up` (see
   Upgrading in the configuration guide). Without that step PostgreSQL 19
   does not start: it refuses a volume that holds the data of version 18.
+- Dependencies: golang-jwt 5.4.0 and golang.org/x/crypto 0.60.0;
+  Playwright 1.65.2 for the browser tests.
 
 ### Fixed
 - `scripts/upgrade-postgres.sh` could not upgrade from PostgreSQL 18: the
   new server refused to start next to the old version's data directory.
   The script now sets that directory aside (renamed, not deleted) before
   it starts the new server.
-- Dependencies: golang-jwt 5.4.0 and golang.org/x/crypto 0.60.0;
-  Playwright 1.65.2 for the browser tests.
 
 ## [0.2.0] - 2026-11-27
 
@@ -194,7 +264,8 @@ First public release.
 - Test suite on four layers: backend with the security matrix over every
   API route, supply chain scanning, browser tests and OWASP ZAP.
 
-[Unreleased]: https://github.com/lukmorawski/driftband/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/lukmorawski/driftband/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/lukmorawski/driftband/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/lukmorawski/driftband/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/lukmorawski/driftband/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/lukmorawski/driftband/compare/v0.2.0...v0.2.1

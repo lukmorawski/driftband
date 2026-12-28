@@ -19,6 +19,7 @@ web interface.
 | `DB_PASSWORD` | yes | | Password of the PostgreSQL user, used by both containers. Generate one: `openssl rand -hex 24`. |
 | `SECRET_KEY` | recommended | generated and stored in the database | Master key (32 bytes, hex or base64) that encrypts notification channels and two-factor secrets. Generate one: `openssl rand -hex 32`. |
 | `APP_URL` | behind a proxy, with single sign-on | none | Public address of the instance, for example `https://latency.example.org`. Used in notification links, it is the address security keys and passkeys are bound to, and single sign-on providers send people back to it. |
+| `BIND_ADDRESS` | proxy on another host | `127.0.0.1` | The address port 8080 is published on. See [Reverse proxy and HTTPS](#reverse-proxy-and-https). |
 | `TRUSTED_PROXIES` | behind a proxy | loopback and private ranges | Comma-separated addresses or CIDRs of the reverse proxies whose `X-Forwarded-For` and `X-Forwarded-Proto` headers are believed. |
 | `TURNSTILE_ENABLE` | no | `no` | `yes` puts a Cloudflare Turnstile check on the sign-in, organization and invitation forms. Needs the two keys below. |
 | `TURNSTILE_SITE_KEY` | with Turnstile | none | Site key of your Turnstile widget (public, sent to the browser). |
@@ -27,14 +28,15 @@ web interface.
 | `SSO_GOOGLE_DOMAIN` | no | any Google account | Accept only accounts of one Google Workspace domain, for example `example.org`. |
 | `SSO_ENTRA_TENANT_ID`, `SSO_ENTRA_CLIENT_ID`, `SSO_ENTRA_CLIENT_SECRET` | no | none | Turn on "Sign in with Microsoft" for one Microsoft Entra ID tenant: its directory (tenant) ID and the client ID and secret of an app registration. |
 | `SSO_ENTRA_AUTHORITY` | no | `https://login.microsoftonline.com` | Sign-in endpoint of a national cloud, for example `https://login.microsoftonline.us`. |
-| `NOTIFY_PRIVATE_TARGETS` | no | `no` | `yes` lets notification channels reach private addresses, for example a Zabbix server on your network. See [Notifications to internal systems](#notifications-to-internal-systems). |
+| `NOTIFY_PRIVATE_TARGETS` | no | `no` | `yes` lets notification channels reach private addresses, for example a mail relay or a Zabbix server on your network. See [Notifications to internal systems](#notifications-to-internal-systems). |
+| `REGISTRATION_LIMIT` | no | `10` | New organizations one client address may create in 15 minutes; `0` turns the limit off. See [Accounts and registration](#accounts-and-registration). |
 | `TRACEROUTE` | no | `yes` | `no` turns route tracing off. See [Route tracing](#route-tracing). |
 | `TRACE_FIRST_HOP` | no | `1` | The hop route traces start at. A higher number leaves the first hops, which are your own network, out of what the organizations of the instance see. |
 | `TEST_INSTANCE` | no | `no` | `yes` turns on limits meant for a public demo: 10 hosts per organization, probe interval of at least 60 s, packets of at most 56 bytes. |
 
 ### `SECRET_KEY`
 
-Set it before you add notification channels or enroll second factors, and
+Set it before you add notification channels or enrol second factors, and
 keep a copy somewhere safe.
 
 - With the key in `.env`, a copy of the database alone does not reveal
@@ -221,9 +223,11 @@ Whichever proxy you use, three things matter:
 
 1. It terminates HTTPS and forwards to the application over the loopback
    interface or a private network. Keep the application's port off public
-   interfaces: in `docker-compose.yml` publish it as
-   `"127.0.0.1:8080:8080"`, or do not publish it at all when the proxy
-   runs in the same Docker network.
+   interfaces: `docker-compose.yml` publishes it on `127.0.0.1`, which is
+   where a proxy on the same machine connects. For a proxy on another
+   host, set `BIND_ADDRESS` in `.env` to the address of the private
+   interface it reaches; when the proxy runs in the same Docker network,
+   the port does not have to be published at all.
 2. It sends `X-Forwarded-For` (appending the address it received the
    request from) and `X-Forwarded-Proto: https`. From the first the
    application takes the client address for the audit log and for rate
@@ -231,6 +235,11 @@ Whichever proxy you use, three things matter:
 3. Its address is covered by `TRUSTED_PROXIES` (the default covers
    loopback and private ranges), and `APP_URL` is set to the public
    address.
+
+To a client that came over HTTPS the application answers with
+`Strict-Transport-Security: max-age=31536000`, so the browser keeps using
+HTTPS for that host name. The header covers the host name itself, not its
+subdomains; set a wider policy in the proxy if you want one.
 
 The examples below assume the application listens on `127.0.0.1:8080` and
 is published as `latency.example.org`. They show the parts that matter to
@@ -352,10 +361,17 @@ accounts and invitations work as before. On a private instance this is the
 sensible state once your own organization exists: create it, make yourself
 platform administrator (below), and close the instance.
 
+While the form is open, one client address can create at most ten
+organizations in 15 minutes (`REGISTRATION_LIMIT`; `0` turns the limit
+off). An attempt with an email that already has an account counts as well,
+so the form cannot be used to try out addresses quickly. The client
+address is the one the application sees through `TRUSTED_PROXIES`: behind a
+proxy that is not trusted, every visitor shares the proxy's address and
+the budget. For a public instance add [Turnstile](#turnstile) on top.
+
 ## First steps
 
-1. Open the address and register: the first registration creates an
-   organization and makes you its owner.
+1. Open the address and create your organization: you become its owner.
 2. Add folders and hosts on the dashboard, or import a SmokePing `Targets`
    section in Settings, Import.
 3. Enable two-factor sign-in in Settings, Account.
@@ -403,13 +419,21 @@ built-in `HEALTHCHECK` uses the same endpoint, so `docker ps` and
 
 Channels that are given an address (Slack and Teams webhooks, a Zabbix
 URL, a custom OAuth token URL) must use HTTPS, and by default the address
-must be a public one. Every owner and admin of an organization can add
-channels, so on an instance shared by several organizations this keeps
-them from reaching services on your internal network.
+must be a public one. The same goes for the mail server of an email
+channel, whatever its port and encryption. Every owner and admin of an
+organization can add channels, so on an instance shared by several
+organizations this keeps them from reaching services on your internal
+network.
 
 On an instance where you trust everyone who administers an organization,
-`NOTIFY_PRIVATE_TARGETS=yes` allows private addresses, for example a
-Zabbix server on your own network. HTTPS stays required.
+`NOTIFY_PRIVATE_TARGETS=yes` allows private addresses, for example a mail
+relay or a Zabbix server on your own network. HTTPS stays required for
+the addresses that use it.
+
+An email channel whose mail server has a private address needs this
+setting too. Without it such a channel is not saved, and one saved before
+0.4.0 stops delivering, with "refusing to connect to a private address" in
+the notification history.
 
 **Private certificate authority.** The container trusts the public
 certificate authorities. For a server whose certificate comes from your

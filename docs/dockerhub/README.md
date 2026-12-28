@@ -9,9 +9,17 @@ sorting, a filter and three layouts, probe profiles, organizations and roles,
 single sign-on (Google, Microsoft Entra ID), two-factor sign-in, notifications
 (Telegram, Slack, Microsoft Teams, email, Zabbix) with flap detection,
 acknowledgements and maintenance windows, route tracing when an alert fires,
-an audit log of every action, and a one-paste import of your SmokePing Targets.
+reports per host with every incident of a period, an audit log of every
+action, and a one-paste import of your SmokePing Targets.
 
-![Driftband smoke graphs](https://driftband.app/assets/img/shot-portale-dark.webp)
+![Driftband smoke graphs](https://driftband.app/assets/img/shot-dashboard-dark.webp)
+
+Reports show what happened to a host over a period you choose: availability,
+the time spent unreachable, with packet loss or with high latency, and every
+incident with its start, end and duration
+([sample report](https://driftband.app/sample-report.html)).
+
+![A Driftband report for one host over a month](https://driftband.app/assets/img/shot-report.webp)
 
 - Website: https://driftband.app
 - What's new in each release: https://driftband.app/whats-new/
@@ -22,8 +30,8 @@ an audit log of every action, and a one-paste import of your SmokePing Targets.
 ## Quick start
 
 Save as `docker-compose.yml`, create a `.env` file with the database password
-and the key that encrypts notification secrets, then start it and open port
-8080:
+and the key that encrypts notification secrets, then start it and open
+<http://localhost:8080>:
 
 ```bash
 printf 'DB_PASSWORD=%s\nSECRET_KEY=%s\n' "$(openssl rand -hex 24)" "$(openssl rand -hex 32)" > .env
@@ -48,14 +56,14 @@ services:
       retries: 10
 
   driftband:
-    image: lukmorawski/driftband:0.3.1
+    image: lukmorawski/driftband:0.4.0
     restart: unless-stopped
     depends_on:
       db:
         condition: service_healthy
     environment:
       DATABASE_URL: postgres://driftband:${DB_PASSWORD:?set DB_PASSWORD in .env}@db:5432/driftband?sslmode=disable
-      SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY in .env}
+      SECRET_KEY: ${SECRET_KEY:-}
       APP_URL: ${APP_URL:-}
       TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
       TURNSTILE_ENABLE: ${TURNSTILE_ENABLE:-no}
@@ -69,10 +77,11 @@ services:
       SSO_ENTRA_CLIENT_SECRET: ${SSO_ENTRA_CLIENT_SECRET:-}
       SSO_ENTRA_AUTHORITY: ${SSO_ENTRA_AUTHORITY:-}
       NOTIFY_PRIVATE_TARGETS: ${NOTIFY_PRIVATE_TARGETS:-no}
+      REGISTRATION_LIMIT: ${REGISTRATION_LIMIT:-10}
       TRACEROUTE: ${TRACEROUTE:-yes}
       TRACE_FIRST_HOP: ${TRACE_FIRST_HOP:-1}
     ports:
-      - "8080:8080"
+      - "${BIND_ADDRESS:-127.0.0.1}:8080:8080"
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
@@ -83,14 +92,17 @@ volumes:
   pgdata:
 ```
 
-The first person to register creates an organization and becomes its owner.
+Create your organization on the sign-in page: you become its owner. The
+port is published on this machine only, for the reverse proxy in front;
+`BIND_ADDRESS` in `.env` names another address for a proxy on a different
+host.
 
 ## Tags
 
 | Tag | Meaning |
 |---|---|
-| `X.Y.Z` (e.g. `0.1.0`) | An exact release. Pin this in production. |
-| `X.Y` (e.g. `0.1`) | The newest patch release of that minor version. |
+| `X.Y.Z` | An exact release. Pin this in production. |
+| `X.Y` | The newest patch release of that minor version. |
 | `X` (from 1.0 on) | The newest release of that major version. |
 | `latest` | The newest release. Convenient for trying it out, not for production. |
 
@@ -107,8 +119,9 @@ Releases follow [Semantic Versioning](https://semver.org). Platforms: `linux/amd
 | `TRUSTED_PROXIES` | loopback and private ranges | Reverse proxies (CIDRs or addresses) whose `X-Forwarded-For` / `-Proto` headers are trusted; behind a CDN, add its ranges too |
 | `TURNSTILE_ENABLE`, `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` | off | `yes` with both keys puts a Cloudflare Turnstile check on the sign-in, organization and invitation forms |
 | `SSO_GOOGLE_CLIENT_ID`, `SSO_GOOGLE_CLIENT_SECRET`, `SSO_GOOGLE_DOMAIN` | off | "Sign in with Google": the OAuth client of a Google Cloud project, optionally limited to one Workspace domain; needs `APP_URL` |
-| `SSO_ENTRA_TENANT_ID`, `SSO_ENTRA_CLIENT_ID`, `SSO_ENTRA_CLIENT_SECRET` | off | "Sign in with Microsoft" for one Microsoft Entra ID tenant; needs `APP_URL` |
-| `NOTIFY_PRIVATE_TARGETS` | `no` | `yes` lets notification channels reach private addresses, for example a Zabbix server on your network |
+| `SSO_ENTRA_TENANT_ID`, `SSO_ENTRA_CLIENT_ID`, `SSO_ENTRA_CLIENT_SECRET`, `SSO_ENTRA_AUTHORITY` | off | "Sign in with Microsoft" for one Microsoft Entra ID tenant; needs `APP_URL`. `SSO_ENTRA_AUTHORITY` is the sign-in endpoint of a national cloud |
+| `NOTIFY_PRIVATE_TARGETS` | `no` | `yes` lets notification channels reach private addresses, for example a mail relay or a Zabbix server on your network |
+| `REGISTRATION_LIMIT` | `10` | New organizations one client address may create in 15 minutes; `0` turns the limit off |
 | `TRACEROUTE`, `TRACE_FIRST_HOP` | `yes`, `1` | Route tracing (when an alert fires, or on request); `TRACE_FIRST_HOP` leaves the first hops, your own network, out of the traces |
 | `TEST_INSTANCE` | `no` | `yes` turns on limits meant for a public demo instance |
 
@@ -120,8 +133,9 @@ HAProxy, Traefik: the guide has an example for each). The application has
 no TLS of its own, by design, and should not be used over plain HTTP, not
 even inside a private network.
 
-New people join an organization only through an invitation link. A
-platform administrator can also turn off creating organizations, which
+New people join an organization only through an invitation link. Until
+it is turned off, anyone who reaches the sign-in page can create an
+organization of their own; a platform administrator closes that, which
 leaves a sign-in form and nothing else for visitors.
 
 ## Security
@@ -131,7 +145,7 @@ leaves a sign-in form and nothing else for visitors.
   default for containers, set explicitly above).
 - Works with a read-only root filesystem and `no-new-privileges`.
 - Every image ships with an SBOM and build provenance attestations
-  (`docker buildx imagetools inspect lukmorawski/driftband:0.3.1 --format '{{ json .SBOM }}'`).
+  (`docker buildx imagetools inspect lukmorawski/driftband:0.4.0 --format '{{ json .SBOM }}'`).
 - Releases from 0.3.1 on are signed with [cosign](https://docs.sigstore.dev/cosign/verifying/verify/)
   by the release workflow of the GitHub repository, without a long-lived
   key. To check that an image was built there from the tag it claims:
@@ -144,9 +158,9 @@ leaves a sign-in form and nothing else for visitors.
 - Argon2id passwords, single sign-on with OpenID Connect (PKCE, verified
   ID tokens, accounts connected explicitly and never matched by email),
   two-factor authentication (security keys, passkeys, TOTP), rate-limited
-  sign-in, encrypted notification channels,
-  SSRF-checked webhooks, an audit log of every action, and an automated
-  security test suite covering every API endpoint.
+  sign-in, encrypted notification channels, webhooks and mail servers
+  checked against requests to internal addresses, an audit log of every
+  action, and an automated security test suite covering every API endpoint.
 
 ## Health check
 
@@ -154,7 +168,7 @@ leaves a sign-in form and nothing else for visitors.
 the application is serving and its database answers, and `503` otherwise.
 It needs no session; point your load balancer and monitoring at it. The
 image's built-in `HEALTHCHECK` uses the same endpoint. `docker run --rm
-lukmorawski/driftband:0.3.1 --version` prints the version.
+lukmorawski/driftband:0.4.0 --version` prints the version.
 
 ## Responsible use
 

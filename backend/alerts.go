@@ -91,7 +91,7 @@ func (rl *alertRule) validate() error {
 	return nil
 }
 
-// checkRefs ensures the scope node and channels belong to the org.
+// checkRuleRefs ensures the scope node and channels belong to the org.
 func (a *App) checkRuleRefs(ctx context.Context, orgID int64, rl *alertRule) error {
 	if rl.NodeID != nil {
 		var ok bool

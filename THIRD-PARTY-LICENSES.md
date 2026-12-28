@@ -8,7 +8,7 @@ choice.
 | Component | Role | License | Where |
 |-----------|------|---------|-------|
 | [uPlot](https://github.com/leeoniya/uPlot) | charting (canvas) | MIT | `web/vendor/uPlot.*` (bundled) |
-| [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator) | TOTP enrollment QR codes | MIT | `web/vendor/qrcode.js` (bundled) |
+| [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator) | TOTP enrolment QR codes | MIT | `web/vendor/qrcode.js` (bundled) |
 | [jackc/pgx](https://github.com/jackc/pgx) | PostgreSQL driver (Go) | MIT | Go module dependency |
 | [golang.org/x/crypto](https://pkg.go.dev/golang.org/x/crypto) | Argon2id password hashing | BSD-3-Clause | Go module dependency |
 | [go-webauthn/webauthn](https://github.com/go-webauthn/webauthn) | security keys and passkeys (WebAuthn) | BSD-3-Clause | Go module dependency |
@@ -21,7 +21,7 @@ choice.
 | [traceroute](https://traceroute.sourceforge.net/) | route tracing | GPL-2.0-or-later | invoked as a separate process; bundled in the Docker image as the unmodified Alpine package - *mere aggregation* |
 | [PostgreSQL](https://www.postgresql.org/) | database | PostgreSQL License (permissive) | separate container image |
 | [Inter](https://github.com/rsms/inter) | UI font | SIL OFL 1.1 | `web/vendor/fonts/` (bundled, self-hosted) |
-| [Alpine Linux](https://alpinelinux.org/) base image | runtime OS | mixed (musl MIT, BusyBox GPL-2.0, …) | Docker base image - *mere aggregation* |
+| [Alpine Linux](https://alpinelinux.org/) base image | runtime OS | mixed (musl MIT, BusyBox GPL-2.0, ...) | Docker base image - *mere aggregation* |
 | [esbuild](https://github.com/evanw/esbuild) | minifies the web assets during the image build | MIT | build tool only, not distributed |
 
 ## Compliance notes

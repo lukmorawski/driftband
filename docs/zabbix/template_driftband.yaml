@@ -17,7 +17,7 @@ zabbix_export:
         Documentation: https://github.com/lukmorawski/driftband/tree/main/docs/zabbix
       vendor:
         name: Driftband
-        version: 7.0-1
+        version: 7.0-2
       groups:
         - name: Templates/Applications
       items:
@@ -30,7 +30,7 @@ zabbix_export:
           value_type: TEXT
           trends: '0'
           allowed_hosts: '{$DRIFTBAND.ALLOWED_HOSTS}'
-          description: 'One JSON object per change of an alert''s state: event (problem, resolved or test), alert (the rule and the host), metric, summary, host, address, rule, organization, value, threshold, unit and url.'
+          description: 'One JSON object per change of an alert''s state: event (problem, resolved or test), alert (the rule and the host), metric, summary, host, address, rule, organization, value, threshold, unit and url, and route when the rule traces the route to the host.'
           tags:
             - tag: component
               value: network

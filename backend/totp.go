@@ -86,8 +86,8 @@ func totpURI(email, secret string) string {
 // users.totp_secret holds the secret sealed (see secrets.go) as text:
 // "enc:" followed by the base64 of the sealed record, bound to the user.
 // Whoever reads the database cannot generate codes, and a value copied to
-// another account does not open there. Values written by earlier versions
-// (the base32 secret itself) are sealed at startup.
+// another account does not open there. A value that is the base32 secret
+// itself is sealed at startup.
 
 const totpSealedPrefix = "enc:"
 
@@ -123,7 +123,7 @@ func (a *App) openTotp(userID int64, stored string) (string, error) {
 	return string(plain), nil
 }
 
-// migrateTotpSecrets seals the secrets stored in clear by earlier versions.
+// migrateTotpSecrets seals every stored secret that is not sealed yet.
 func (a *App) migrateTotpSecrets(ctx context.Context) {
 	rows, err := a.db.Query(ctx, `SELECT id, totp_secret FROM users WHERE totp_secret IS NOT NULL AND totp_secret NOT LIKE $1`, totpSealedPrefix+"%")
 	if err != nil {
@@ -160,7 +160,7 @@ func (a *App) migrateTotpSecrets(ctx context.Context) {
 
 // ----- handlers -----
 
-// handleTotpSetup starts enrollment: generates a fresh secret (password
+// handleTotpSetup starts enrolment: generates a fresh secret (password
 // confirmation required) and returns it with the otpauth:// URI. 2FA is not
 // active until the user proves possession via handleTotpEnable.
 func (a *App) handleTotpSetup(w http.ResponseWriter, r *http.Request) {
@@ -196,11 +196,11 @@ func (a *App) handleTotpSetup(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "update failed")
 		return
 	}
-	a.audit(ctx, u, clientIP(r), "account.2fa_setup", "enrollment started")
+	a.audit(ctx, u, clientIP(r), "account.2fa_setup", "enrolment started")
 	writeJSON(w, http.StatusOK, map[string]any{"secret": secret, "otpauth": totpURI(u.Email, secret)})
 }
 
-// handleTotpEnable finishes enrollment by verifying a code from the device.
+// handleTotpEnable finishes enrolment by verifying a code from the device.
 func (a *App) handleTotpEnable(w http.ResponseWriter, r *http.Request) {
 	u := userFrom(r)
 	var in struct {

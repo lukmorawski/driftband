@@ -23,6 +23,7 @@ ENV_FILE=${STACK_ENV:-$OUT/../stack.env}
 [ -f "$ENV_FILE" ] || { echo "no $ENV_FILE: start the stack first (scripts/test-stack.sh up DIR)" >&2; exit 2; }
 # shellcheck disable=SC1090
 . "$ENV_FILE"
+. scripts/tools.sh
 mode=baseline
 for a in "$@"; do [ "$a" = "--active" ] && mode=full; done
 
@@ -37,9 +38,9 @@ cookie=$(scripts/test-stack.sh login "$ZAP_EMAIL" "$ZAP_PASSWORD")
 host=${BASE_URL#*://}
 host=${host%%[:/]*}
 # ZAP sizes its Java heap at a quarter of the machine's memory and drives
-# several browsers for the client spider. On a small VM that sits next to
-# the stack under test, a fixed heap and one browser keep the scan within
-# memory; the site is small, so neither slows it down noticeably.
+# several browsers for the client spider. The stack under test runs on the
+# same machine, so a fixed heap and one browser bound what the scan takes;
+# the site is small, and neither slows it down noticeably.
 zapopts="-Xmx512m -config ajaxSpider.numberOfBrowsers=1 \
   -config replacer.full_list(0).description=session \
   -config replacer.full_list(0).enabled=true \
@@ -59,7 +60,7 @@ zapopts="-Xmx512m -config ajaxSpider.numberOfBrowsers=1 \
 
 zap() {
   docker run --rm --network driftband-test --memory 2g --user "$(id -u):$(id -g)" \
-    -v "$OUT:/zap/wrk:rw" ghcr.io/zaproxy/zaproxy:stable "$@"
+    -v "$OUT:/zap/wrk:rw" "$ZAP_IMAGE" "$@"
 }
 cp tests/owasp/zap.conf "$OUT/zap.conf"
 cp tests/owasp/openapi.yaml "$OUT/openapi.yaml"

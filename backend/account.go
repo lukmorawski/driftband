@@ -98,7 +98,7 @@ func (a *App) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !validPassword(in.New) {
-		writeErr(w, http.StatusBadRequest, "new password must be at least 8 characters")
+		writeErr(w, http.StatusBadRequest, "the new password must have 8 to 200 characters")
 		return
 	}
 	if in.New != in.Confirm {
@@ -121,7 +121,7 @@ func (a *App) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	}
 	// Invalidate other sessions for safety; keep the current one.
 	if c, err := r.Cookie(sessionCookie); err == nil {
-		_, _ = a.db.Exec(ctx, `DELETE FROM sessions WHERE user_id = $1 AND token <> $2`, u.ID, c.Value)
+		_, _ = a.db.Exec(ctx, `DELETE FROM sessions WHERE user_id = $1 AND token <> $2`, u.ID, sessionKey(c.Value))
 	}
 	a.audit(ctx, u, clientIP(r), "account.password_change", "")
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})

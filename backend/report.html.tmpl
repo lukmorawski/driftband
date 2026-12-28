@@ -1,0 +1,237 @@
+{{/* The report of a host (report.go). "body" is the report itself, without a
+     style attribute or anything else the application's content policy would
+     refuse: the application shows it inside its own page and styles it
+     (web/style.css, .report). "file" is the same report as a document that
+     stands on its own. */}}
+{{define "body"}}<h1>{{.Host}}</h1>
+<p class="sub">Host report, {{.Time .A.From}} to {{.Time .A.To}} ({{dur .A.Span}})</p>
+
+<div class="meta">
+  <div><b>Address</b><span class="mono">{{.Addr}}</span></div>
+  {{if .Path}}<div><b>Folder</b>{{.Path}}</div>{{end}}
+  {{if .Description}}<div><b>Description</b>{{.Description}}</div>{{end}}
+  <div><b>Organization</b>{{.Org}}</div>
+  {{if .Profile}}<div><b>Probe profile today</b>{{.Profile}}</div>{{end}}
+  <div><b>Times shown in</b>{{.Zone}}</div>
+</div>
+
+<p class="lead" id="summary">{{.Summary}}</p>
+
+{{if .A.Cycles}}
+<div class="tiles">
+  <div class="tile"><b>{{pct .A.Availability}}</b><span>availability: the host answered</span></div>
+  <div class="tile"><b>{{pct .A.Loss}}</b><span>packet loss, {{num .A.Lost}} of {{num .A.Sent}} pings</span></div>
+  <div class="tile"><b>{{if .A.HasRTT}}{{ms .A.Baseline}}{{else}}-{{end}}</b><span>typical round-trip time</span></div>
+  <div class="tile"><b>{{dur .A.TimeProblems}}</b><span>with problems, {{pct (.A.Share .A.TimeProblems)}} of the measured time</span></div>
+  <div class="tile"><b>{{num .A.IncidentsTotal}}</b><span>{{if eq .A.IncidentsTotal 1}}incident{{else}}incidents{{end}}{{if .A.Longest}}, the longest {{dur .A.Longest.Dur}}{{end}}</span></div>
+</div>
+
+<h2>Time with problems</h2>
+<table id="problem-time">
+  <thead><tr><th>Problem</th><th class="n">Time</th><th class="n">Share of the measured time</th><th class="n">Measurements</th></tr></thead>
+  <tbody>
+    <tr><td><span class="tag down">Unreachable</span> no ping was answered</td><td class="n">{{dur .A.TimeDown}}</td><td class="n">{{pct (.A.Share .A.TimeDown)}}</td><td class="n">{{num .A.DownCycles}}</td></tr>
+    <tr><td><span class="tag loss">Packet loss</span> some pings were lost</td><td class="n">{{dur .A.TimeLoss}}</td><td class="n">{{pct (.A.Share .A.TimeLoss)}}</td><td class="n">{{num .A.PartialLossCycles}}</td></tr>
+    <tr><td><span class="tag slow">High latency</span> every ping answered{{if .A.HasRTT}}, median above {{ms .A.SlowLimit}}{{else}}, far later than usual{{end}}</td><td class="n">{{dur .A.TimeSlow}}</td><td class="n">{{pct (.A.Share .A.TimeSlow)}}</td><td class="n">{{num .A.SlowCycles}}</td></tr>
+    <tr class="total"><td>All problems</td><td class="n">{{dur .A.TimeProblems}}</td><td class="n">{{pct (.A.Share .A.TimeProblems)}}</td><td class="n"></td></tr>
+  </tbody>
+</table>
+<p class="note">Measured: {{dur .A.Measured}} of the period ({{pct .A.Coverage}}), in {{count .A.Cycles "measurement"}}, typically one every {{dur .A.Interval}}.{{if .A.TimeGap}} Without measurements: {{dur .A.TimeGap}} (listed below); that time is not counted as a problem of the host.{{end}}</p>
+
+<h2>The period at a glance</h2>
+<div class="chart">{{.Chart}}</div>
+<div class="legend">
+  <span><i class="k-med"></i>median round-trip time</span>
+  <span><i class="k-mid"></i>middle half of the replies</span>
+  <span><i class="k-range"></i>95 % of the replies</span>
+  <span><i class="k-loss"></i>packet loss</span>
+</div>
+
+<h2>Incidents</h2>
+{{if .A.Incidents}}
+<p class="sub">Every stretch of affected measurements, in order of time. Affected measurements no more than {{dur .A.JoinLimit}} apart are one incident.</p>
+{{if .A.Top}}
+<p class="sub">The five longest:</p>
+<table id="longest">
+  <thead><tr><th>Began</th><th>Ended</th><th class="n">Lasted</th><th>Problem</th><th>Of which</th><th class="n">Packet loss</th><th class="n">Highest median</th></tr></thead>
+  <tbody>{{range .A.Top}}<tr>
+    <td class="t">{{$.Time .Start}}</td><td class="t">{{$.Time .End}}</td><td class="n">{{dur .Dur}}</td>
+    <td><span class="tag {{kindClass .Kind}}">{{kind .Kind}}</span></td><td>{{.Detail}}</td>
+    <td class="n">{{pct .Loss}}</td><td class="n">{{if .HasPeak}}{{ms .PeakMed}}{{else}}-{{end}}</td>
+  </tr>
+  {{end}}</tbody>
+</table>
+<p class="sub spaced">All of them:</p>
+{{end}}
+<table id="incidents">
+  <thead><tr><th class="n">#</th><th>Began</th><th>Ended</th><th class="n">Lasted</th><th>Problem</th><th>Of which</th><th class="n">Packet loss</th><th class="n">Worst loss</th><th class="n">Highest median</th></tr></thead>
+  <tbody>
+  {{range $i, $x := .A.Incidents}}<tr>
+    <td class="n">{{inc $i}}</td><td class="t">{{$.Time $x.Start}}</td><td class="t">{{$.Time $x.End}}</td><td class="n">{{dur $x.Dur}}</td>
+    <td><span class="tag {{kindClass $x.Kind}}">{{kind $x.Kind}}</span></td><td>{{$x.Detail}}</td>
+    <td class="n">{{pct $x.Loss}}</td><td class="n">{{pct $x.WorstLoss}}</td><td class="n">{{if $x.HasPeak}}{{ms $x.PeakMed}}{{else}}-{{end}}</td>
+  </tr>
+  {{end}}</tbody>
+</table>
+{{if .A.IncidentsLeftOut}}<p class="note">The period holds {{num .A.IncidentsTotal}} incidents. The {{num (len .A.Incidents)}} longest are listed; the rest ({{num .A.IncidentsLeftOut}}) are counted in every total of this report.</p>{{end}}
+{{else}}<p class="zero">None.</p>{{end}}
+
+{{if .A.Gaps}}
+<h2>Periods without measurements</h2>
+<p class="sub">Pauses of more than {{dur .A.GapLimit}} between two measurements: the host was not being probed, for example because it was added later or the monitoring was not running.</p>
+<table id="gaps">
+  <thead><tr><th>From</th><th>Until</th><th class="n">Lasted</th></tr></thead>
+  <tbody>{{range .A.Gaps}}<tr><td class="t">{{$.Time .Start}}</td><td class="t">{{$.Time .End}}</td><td class="n">{{dur .Dur}}</td></tr>
+  {{end}}</tbody>
+</table>
+{{if .A.GapsLeftOut}}<p class="note">The {{num (len .A.Gaps)}} longest of {{num .A.GapsTotal}} are listed.</p>{{end}}
+{{end}}
+
+<h2>{{.A.RowKind}} by {{if eq .A.RowKind "Hour"}}hour{{else if eq .A.RowKind "Day"}}day{{else}}week{{end}}</h2>
+<table id="breakdown">
+  <thead><tr><th>{{.A.RowKind}}</th><th class="n">Measurements</th><th class="n">Packet loss</th><th class="n">Average median</th><th class="n">Slowest reply</th><th class="n">Unreachable</th><th class="n">Packet loss time</th><th class="n">High latency</th><th class="n">No data</th></tr></thead>
+  <tbody>{{range .A.Rows}}<tr>
+    <td class="t">{{$.RowLabel .Start}}</td><td class="n">{{num .Cycles}}</td><td class="n">{{if .Cycles}}{{pct .Loss}}{{else}}-{{end}}</td>
+    <td class="n">{{if .HasRTT}}{{ms .Med}}{{else}}-{{end}}</td><td class="n">{{if .HasRTT}}{{ms .MaxRTT}}{{else}}-{{end}}</td>
+    <td class="n">{{if .TimeDown}}{{dur .TimeDown}}{{else}}<span class="zero">-</span>{{end}}</td>
+    <td class="n">{{if .TimeLoss}}{{dur .TimeLoss}}{{else}}<span class="zero">-</span>{{end}}</td>
+    <td class="n">{{if .TimeSlow}}{{dur .TimeSlow}}{{else}}<span class="zero">-</span>{{end}}</td>
+    <td class="n">{{if .TimeGap}}{{dur .TimeGap}}{{else}}<span class="zero">-</span>{{end}}</td>
+  </tr>
+  {{end}}</tbody>
+</table>
+
+<h2>Round-trip time and packets</h2>
+<table id="figures">
+  <tbody>
+    {{if .A.HasRTT}}
+    <tr><td>Typical round-trip time (median of the measurements)</td><td class="n">{{ms .A.Baseline}}</td></tr>
+    <tr><td>Average of the measurements</td><td class="n">{{ms .A.MedAvg}}</td></tr>
+    <tr><td>95 % of the measurements were at or below</td><td class="n">{{ms .A.MedP95}}</td></tr>
+    <tr><td>Variation between measurements (standard deviation)</td><td class="n">{{ms .A.MedSD}}</td></tr>
+    <tr><td>Fastest single reply</td><td class="n">{{ms .A.RttMin}}</td></tr>
+    <tr><td>Slowest single reply</td><td class="n">{{ms .A.RttMax}}</td></tr>
+    {{end}}
+    <tr><td>Pings sent</td><td class="n">{{num .A.Sent}}</td></tr>
+    <tr><td>Pings answered</td><td class="n">{{num .A.Recv}}</td></tr>
+    <tr><td>Pings lost</td><td class="n">{{num .A.Lost}} ({{pct .A.Loss}})</td></tr>
+    <tr><td>Measurements with at least one lost ping</td><td class="n">{{num .A.LossCycles}} of {{num .A.Cycles}}</td></tr>
+    <tr><td>First and last measurement of the period</td><td class="n">{{.Time .A.First}} / {{.Time .A.Last}}</td></tr>
+  </tbody>
+</table>
+{{end}}
+
+<h2>Alerts sent</h2>
+{{if .Alerts}}
+<table id="alerts">
+  <thead><tr><th>When</th><th>Event</th><th>Message</th><th class="n">Deliveries</th></tr></thead>
+  <tbody>{{range .Alerts}}<tr><td class="t">{{$.Time .At}}</td><td>{{event .Event}}</td><td>{{.Message}}</td><td class="n">{{.Sent}}{{if .Failed}} ({{.Failed}} failed){{end}}</td></tr>
+  {{end}}</tbody>
+</table>
+{{else}}<p class="zero">None in this period.</p>{{end}}
+<p class="note">Alerts follow the organization's alert rules, which have their own thresholds and waiting times; this report counts every affected measurement, whether a rule alerted or not. The history of alerts is kept for 90 days.</p>
+
+{{if .Windows}}
+<h2>Maintenance windows</h2>
+<table id="windows">
+  <thead><tr><th>Window</th><th>Applies to</th><th>From</th><th>Until</th><th>Created by</th></tr></thead>
+  <tbody>{{range .Windows}}<tr><td>{{.Name}}</td><td>{{.Scope}}</td><td class="t">{{$.Time .Start}}</td><td class="t">{{$.Time .End}}</td><td>{{.By}}</td></tr>
+  {{end}}</tbody>
+</table>
+<p class="note">Planned work during which the alert rules were silent. The measurements of that time are part of this report like any other.</p>
+{{end}}
+
+{{if .Traces}}
+<h2>Routes traced</h2>
+<table id="traces">
+  <thead><tr><th>When</th><th>Why</th><th>Result</th></tr></thead>
+  <tbody>{{range .Traces}}<tr><td class="t">{{$.Time .At}}</td><td>{{.Reason}}</td><td>{{.Summary}}</td></tr>
+  {{end}}</tbody>
+</table>
+{{end}}
+
+{{if .A.Cycles}}
+<h2>How to read this report</h2>
+<dl>
+  <dt>Measurement</dt><dd>One probe cycle: a burst of ICMP echo requests (pings) to the host. Its round-trip time is the median of the replies.</dd>
+  <dt>Unreachable</dt><dd>A measurement in which no ping was answered.</dd>
+  <dt>Packet loss</dt><dd>A measurement in which some, but not all, pings were lost.</dd>
+  <dt>High latency</dt><dd>{{if .A.HasRTT}}A measurement with every ping answered and a median above {{ms .A.SlowLimit}}. That limit is twice the typical round-trip time of the period ({{ms .A.Baseline}}) or 10 ms above it, whichever is higher.{{else}}Not judged in this period: no ping was answered.{{end}}</dd>
+  <dt>Time</dt><dd>Each measurement stands for the time until the next one (typically {{dur .A.Interval}}). The time with a problem is the sum over the measurements that had it.</dd>
+  <dt>Incident</dt><dd>Affected measurements that follow each other; a pause of up to {{dur .A.JoinLimit}} between them does not end it. It lasts from its first affected measurement to the end of its last.</dd>
+  <dt>Availability</dt><dd>The share of the measured time in which the host answered at least one ping.</dd>
+</dl>
+{{end}}
+
+<footer>Generated {{.Time .Generated}} ({{.Zone}}) by Driftband {{.Version}} from the measurements stored for this host.</footer>
+{{end}}
+{{define "file"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>{{.Host}}: report {{.Time .A.From}} to {{.Time .A.To}}</title>
+<style>
+:root { --ink: #18212f; --dim: #566173; --line: #e2e7ee; --soft: #f5f7fa; --accent: #1b5fc1;
+  --down: #b42318; --loss: #d9480f; --slow: #b7791f; --gap: #8a94a3; }
+* { box-sizing: border-box; }
+body { margin: 0; background: #fff; color: var(--ink); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif; }
+main { max-width: 1080px; margin: 0 auto; padding: 32px 24px 48px; }
+h1 { margin: 0; font-size: 26px; line-height: 1.2; }
+h2 { margin: 36px 0 10px; font-size: 17px; }
+p { margin: 0 0 10px; }
+.sub { color: var(--dim); }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; }
+.meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 6px 24px; margin: 18px 0 0; padding: 14px 16px; background: var(--soft); border-radius: 8px; }
+.meta div { min-width: 0; overflow-wrap: anywhere; }
+.meta b { display: block; font-size: 11.5px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--dim); }
+.lead { margin: 20px 0 0; font-size: 16px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin: 20px 0 0; }
+.tile { padding: 12px 14px; border: 1px solid var(--line); border-radius: 8px; }
+.tile b { display: block; font-size: 22px; line-height: 1.25; }
+.tile span { color: var(--dim); font-size: 12.5px; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th, td { padding: 6px 10px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { font-size: 11.5px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--dim); white-space: nowrap; }
+td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+td.t { white-space: nowrap; font-variant-numeric: tabular-nums; }
+tr.total td { font-weight: 600; border-top: 2px solid var(--line); }
+.tag { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 12px; font-weight: 600; color: #fff; white-space: nowrap; }
+.tag.down { background: var(--down); } .tag.loss { background: var(--loss); } .tag.slow { background: var(--slow); }
+.zero { color: var(--dim); }
+.note { margin: 8px 0 0; color: var(--dim); font-size: 12.5px; }
+.chart { margin: 6px 0 0; }
+.chart svg { display: block; width: 100%; height: auto; }
+.chart .grid { stroke: var(--line); stroke-width: 1; }
+.chart .tick { fill: var(--dim); font-size: 10.5px; }
+.chart .axis { fill: var(--ink); font-size: 11px; font-weight: 600; }
+.chart .b-range { fill: #dbe8f9; } .chart .b-mid { fill: #9fc4f0; }
+.chart .b-med { fill: none; stroke: var(--accent); stroke-width: 1.3; stroke-linejoin: round; }
+.chart .b-dot { fill: var(--accent); }
+.chart .limit { stroke: var(--slow); stroke-width: 1; stroke-dasharray: 4 3; }
+.chart .b-loss { fill: var(--loss); }
+.chart .lane { fill: var(--soft); }
+.chart .l-down { fill: var(--down); } .chart .l-loss { fill: var(--loss); } .chart .l-slow { fill: var(--slow); } .chart .l-gap { fill: var(--gap); }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 8px 0 0; color: var(--dim); font-size: 12.5px; }
+.legend i { display: inline-block; width: 18px; height: 9px; margin-right: 6px; border-radius: 2px; vertical-align: baseline; }
+.legend .k-med { height: 3px; vertical-align: middle; background: var(--accent); }
+.legend .k-mid { background: #9fc4f0; } .legend .k-range { background: #dbe8f9; } .legend .k-loss { background: var(--loss); }
+.spaced { margin-top: 18px; }
+dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 18px; margin: 0; }
+dt { font-weight: 600; } dd { margin: 0; color: var(--dim); }
+footer { margin: 40px 0 0; padding: 14px 0 0; border-top: 1px solid var(--line); color: var(--dim); font-size: 12.5px; }
+@media print {
+  main { max-width: none; padding: 0; }
+  h2 { break-after: avoid; } tr, .tile, .chart { break-inside: avoid; }
+  .tag { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .chart svg * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+}
+</style>
+</head>
+<body>
+<main class="report">
+{{template "body" .}}</main>
+</body>
+</html>
+{{end}}
