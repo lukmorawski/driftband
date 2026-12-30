@@ -84,7 +84,7 @@ Specific checks:
   limited; the stored picture is the server's own 256 x 256 re-encoding
   (appended data and metadata do not survive); only the user's own
   organization can fetch it; the header parsers are run against garbage.
-- **Invites**: tokens hidden from members, single use, expiry, revocation,
+- **Invites**: tokens stored as digests and in no list, single use, expiry, revocation,
   no role but admin or member. The token is a credential: it travels in
   request bodies only, an invitation is revoked by its number, and the
   request log leaves out query strings.
@@ -230,6 +230,34 @@ Specific checks:
   are random, single-display and never logged; owners, yourself and other
   superadmins are protected; admin actions appear in the tenant's own log.
 
+Limits that must hold under pressure (`backend/hardening_test.go`). A
+check made by one request at a time does not show what happens when
+requests arrive together, when the other end of a connection is hostile,
+or when something has no ceiling, so these are tested as such:
+
+- **Requests arriving together**: sign-in attempts, second-factor codes,
+  password confirmations, new organizations, hosts against the host limit
+  and invitations are sent in parallel; the budget or limit must hold
+  exactly as for requests sent one after another, a code or an invitation
+  works once, and two folders moved into each other never form a loop.
+- **Hostile peers**: a mail server that never stops sending is cut off; a
+  notification channel's errors do not repeat what an address answered; a
+  stored secret is not sent to a server other than the one it was saved
+  for; a mail server on the internet is used only signed in.
+- **Ceilings**: sign-in bodies, audit entries, the line of passwords
+  waiting to be hashed, chart resolution chosen by the server, objects per
+  organization, notifications of a test instance, refusals written to the
+  audit log, the evaluator's time per organization, sessions per user.
+- **Reports** are laid out in every time zone, including days without a
+  midnight.
+- **Requests from other sites**: changes are accepted only from the
+  application's own origin and only as JSON; over HTTPS the session cookie
+  is bound to the host.
+- **Probe targets**: where only public addresses are monitored, private
+  ones are refused when saved, when imported and at every probe and trace.
+- **The database session** runs as a role that is not a superuser, with
+  limits on statement time, lock waits and temporary files.
+
 ## Procedure for every change
 
 1. **New or changed API route**: register it in `apiRoutes()`
@@ -251,7 +279,10 @@ Specific checks:
    take a password use `a.checkPassword(...)` (rate limited and audited).
 3. **Feature-specific rules** (limits, validation, special permissions,
    anything secret-bearing) get their own `Test...` function next to the
-   existing ones.
+   existing ones. For every limit ask the three questions above: does it
+   hold when requests arrive together (reserve before checking, or decide
+   and change in one transaction), what if the other side is hostile, and
+   what is the ceiling.
 4. Run `scripts/security-tests.sh`; it must pass before the change is
    committed or deployed.
 5. In the pull request, tick the security checklist from the template.
@@ -270,6 +301,9 @@ Specific checks:
 - `NOTIFY_PRIVATE_TARGETS` stays off on an instance shared with
   organizations you would not let into your internal network: with it on,
   every owner and admin can make the server call private addresses.
+- `PROBE_PRIVATE_TARGETS=no` on an instance open to people you do not
+  know: hosts must then have public addresses (`TEST_INSTANCE=yes` implies
+  it).
 - `REGISTRATION_LIMIT` (default 10) bounds the organizations one client
   address can create in 15 minutes; on an instance open to the internet add
   Turnstile, or close registration once your organization exists.

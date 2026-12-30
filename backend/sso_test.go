@@ -717,18 +717,51 @@ func TestSSODiscoveryIsChecked(t *testing.T) {
 
 func TestSSOStartIsBounded(t *testing.T) {
 	e := newEnv(t)
-	for i := 0; i < ssoMaxFlowsIP; i++ {
-		if r := e.req(anon, "GET", "/api/auth/sso/google/start", nil); !strings.HasPrefix(r.Header.Get("Location"), e.idp.URL) {
+	// One start more than a client network may have in progress: none is
+	// refused, the flow that waited longest makes room.
+	var states []string
+	for i := 0; i <= ssoMaxFlowsIP; i++ {
+		r := e.req(anon, "GET", "/api/auth/sso/google/start", nil)
+		loc, err := url.Parse(r.Header.Get("Location"))
+		if err != nil || !strings.HasPrefix(r.Header.Get("Location"), e.idp.URL) || loc.Query().Get("state") == "" {
 			t.Fatalf("start %d: %d %s", i, r.Status, r.Header.Get("Location"))
 		}
+		states = append(states, loc.Query().Get("state"))
 	}
-	r := e.req(anon, "GET", "/api/auth/sso/google/start", nil)
-	if r.Status != http.StatusFound || !strings.HasPrefix(r.Header.Get("Location"), ssoCallbackPath+"?error=") || r.cookie(ssoCookie) != nil {
-		t.Errorf("start beyond the limit: %d %s", r.Status, r.Header.Get("Location"))
+	s := e.app.sso
+	s.mu.Lock()
+	n := len(s.flows)
+	_, first := s.flows[states[0]]
+	_, last := s.flows[states[len(states)-1]]
+	s.mu.Unlock()
+	if n != ssoMaxFlowsIP || first || !last {
+		t.Errorf("flows in progress: %d (limit %d), oldest kept: %v, newest kept: %v", n, ssoMaxFlowsIP, first, last)
 	}
 	// other addresses are not affected
 	if r := e.req(anon, "GET", "/api/auth/sso/google/start", nil, "X-Forwarded-For: 203.0.113.9"); !strings.HasPrefix(r.Header.Get("Location"), e.idp.URL) {
 		t.Errorf("another address: %s", r.Header.Get("Location"))
+	}
+	// A page that names the address as a picture or a script starts nothing.
+	for _, dest := range []string{"image", "script", "iframe", "empty"} {
+		if r := e.req(anon, "GET", "/api/auth/sso/google/start", nil, "Sec-Fetch-Dest: "+dest); r.Status != http.StatusBadRequest || r.cookie(ssoCookie) != nil {
+			t.Errorf("start as %s: %d", dest, r.Status)
+		}
+	}
+	// The whole table makes room the same way.
+	s.mu.Lock()
+	for i := 0; len(s.flows) < ssoMaxFlows; i++ {
+		s.flows[fmt.Sprintf("login.fill-%d", i)] = &ssoFlow{ip: fmt.Sprintf("198.51.100.%d", i%250), expires: s.now().Add(time.Minute + time.Duration(i)*time.Millisecond)}
+	}
+	s.mu.Unlock()
+	if r := e.req(anon, "GET", "/api/auth/sso/google/start", nil, "X-Forwarded-For: 203.0.113.77"); !strings.HasPrefix(r.Header.Get("Location"), e.idp.URL) {
+		t.Errorf("start with a full table: %d %s", r.Status, r.Header.Get("Location"))
+	}
+	s.mu.Lock()
+	_, kept := s.flows["login.fill-0"]
+	n = len(s.flows)
+	s.mu.Unlock()
+	if kept || n != ssoMaxFlows {
+		t.Errorf("full table: %d flows, the one that waited longest kept: %v", n, kept)
 	}
 }
 

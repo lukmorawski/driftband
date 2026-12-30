@@ -5,6 +5,7 @@ import (
 	"math"
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
 )
 
@@ -61,7 +62,8 @@ const (
 //
 //	from, to  window (unix seconds)
 //	points    target column count, normally the chart width in pixels
-//	step      force a bucket width (0 = raw), used by incremental refreshes
+//	step      ask for a bucket width (0 = raw), used by incremental refreshes;
+//	          honoured when it is not finer than the window allows
 //	since     only return points from this ts on (stats still cover the window)
 //
 // Windows with more cycles than columns are bucketed: from raw samples for
@@ -108,17 +110,31 @@ func (a *App) handleSeries(w http.ResponseWriter, r *http.Request) {
 	}
 	from = max(from, first.Unix())
 
-	var step, res int64
+	// The bucket width is the server's choice. A client may ask for a width
+	// (incremental refreshes repeat the one they were given), but not for
+	// a finer one than the widest chart would get, nor for one that would
+	// be read from a finer source: either would read, and answer with,
+	// the whole history of the host.
+	step, res := pickStep(to-from, points, interval)
 	if s := q.Get("step"); s != "" {
-		step = max(parseInt64(s, 0), 0)
+		minStep, minRes := pickStep(to-from, maxPoints, interval)
+		want := max(parseInt64(s, 0), 0)
+		var wantRes int64
 		for _, t := range rollupTiers {
-			if step >= t && step%t == 0 {
-				res = t
+			if want >= t && want%t == 0 {
+				wantRes = t
 			}
 		}
-	} else {
-		step, res = pickStep(to-from, points, interval)
+		if want >= minStep && wantRes >= minRes {
+			step, res = want, wantRes
+		}
 	}
+	// An organization's charts are read a few at a time; the rest wait.
+	leave, err := a.scans.enter(ctx, u.OrgID)
+	if err != nil {
+		return
+	}
+	defer leave()
 	key := func(ts int64) int64 { return alignDown(ts, step) }
 	since := key(max(parseInt64(q.Get("since"), from), from))
 	resp.Step, resp.Since = step, since
@@ -408,4 +424,48 @@ func parseInt64(s string, def int64) int64 {
 		return v
 	}
 	return def
+}
+
+// orgGate bounds how many requests of one kind an organization has in
+// progress at the same time, so that one of them cannot hold all database
+// connections. The others wait their turn or leave with their
+// client.
+type orgGate struct {
+	mu    sync.Mutex
+	slots map[int64]*gateSlot
+	width int
+}
+
+type gateSlot struct {
+	ch   chan struct{}
+	refs int
+}
+
+func newOrgGate(width int) *orgGate { return &orgGate{slots: map[int64]*gateSlot{}, width: width} }
+
+// enter waits for a free place of org and returns the function that gives
+// it back; the error is the context's.
+func (g *orgGate) enter(ctx context.Context, org int64) (leave func(), err error) {
+	g.mu.Lock()
+	s := g.slots[org]
+	if s == nil {
+		s = &gateSlot{ch: make(chan struct{}, g.width)}
+		g.slots[org] = s
+	}
+	s.refs++
+	g.mu.Unlock()
+	drop := func() {
+		g.mu.Lock()
+		if s.refs--; s.refs == 0 {
+			delete(g.slots, org)
+		}
+		g.mu.Unlock()
+	}
+	select {
+	case s.ch <- struct{}{}:
+		return func() { <-s.ch; drop() }, nil
+	case <-ctx.Done():
+		drop()
+		return nil, ctx.Err()
+	}
 }

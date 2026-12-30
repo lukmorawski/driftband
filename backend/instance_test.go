@@ -295,11 +295,18 @@ func TestTurnstile(t *testing.T) {
 	if r := login(a.Email, a.Password, map[string]any{"captcha_pass": "0123456789abcdef0123456789abcdef0123456789abcdef", "code": currentTotp(t, secret, 1)}); r.Status != 403 {
 		t.Errorf("a made-up pass was accepted: %d", r.Status)
 	}
-	// A wrong code with the pass keeps the pass; the right code signs in.
-	if r := login(a.Email, a.Password, map[string]any{"captcha_pass": pass, "code": "000000"}); r.Status != 401 || r.JSON["captcha_pass"] != pass {
-		if currentTotp(t, secret, 1) != "000000" {
-			t.Errorf("wrong code with a pass: %d %s", r.Status, r.Body)
+	// A pass opens one request: a wrong code with it is answered with a
+	// new pass, the used one is refused, and the right code signs in.
+	if currentTotp(t, secret, 1) != "000000" {
+		r := login(a.Email, a.Password, map[string]any{"captcha_pass": pass, "code": "000000"})
+		next, _ := r.JSON["captcha_pass"].(string)
+		if r.Status != 401 || len(next) < 32 || next == pass {
+			t.Fatalf("wrong code with a pass: %d %s", r.Status, r.Body)
 		}
+		if r := login(a.Email, a.Password, map[string]any{"captcha_pass": pass, "code": currentTotp(t, secret, 1)}); r.Status != 403 {
+			t.Errorf("a pass was accepted twice: %d", r.Status)
+		}
+		pass = next
 	}
 	before := fake.count()
 	e.must(login(a.Email, a.Password, map[string]any{"captcha_pass": pass, "code": currentTotp(t, secret, 1)}), 200, "second step with the pass")

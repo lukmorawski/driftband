@@ -268,7 +268,8 @@ func analyseReport(c []reportCycle, from, to, interval int64, loc *time.Location
 		a.TimeGap += e - s
 		a.gaps = append(a.gaps, reportGap{s, e})
 		for t := s; t < e; { // a gap is split over the rows it crosses
-			next := min(a.rowNext(a.rowStart(t, loc), loc), e)
+			// Always forward, whatever the calendar says about the row.
+			next := max(min(a.rowNext(a.rowStart(t, loc), loc), e), t+1)
 			row(t).TimeGap += next - t
 			t = next
 		}
@@ -390,31 +391,54 @@ func analyseReport(c []reportCycle, from, to, interval int64, loc *time.Location
 	return a
 }
 
+// dayStart is the first moment of a calendar day in loc (day may lie
+// outside the month; it is normalised like time.Date does). That is 00:00
+// except where the zone skips midnight, when clocks go forward at 00:00:
+// time.Date may then answer with a moment of the evening before, which
+// is not the start of that day.
+func dayStart(year int, month time.Month, day int, loc *time.Location) time.Time {
+	want := time.Date(year, month, day, 12, 0, 0, 0, loc)
+	s := time.Date(year, month, day, 0, 0, 0, 0, loc)
+	for i := 0; i < 8 && s.Day() != want.Day(); i++ {
+		s = s.Add(30 * time.Minute)
+	}
+	return s
+}
+
 // rowStart is the start of the hour, day or week (Monday) that holds ts, in
 // the report's time zone; which of the three depends on the period.
 func (a *reportAnalysis) rowStart(ts int64, loc *time.Location) int64 {
 	t := time.Unix(ts, 0).In(loc)
 	switch a.RowKind {
 	case "Hour":
-		return time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), 0, 0, 0, loc).Unix()
+		// The top of the local hour, counted back from ts itself: naming
+		// the hour by date and time would be ambiguous where one repeats.
+		return ts - int64(t.Minute()*60+t.Second())
 	case "Day":
-		return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, loc).Unix()
+		return dayStart(t.Year(), t.Month(), t.Day(), loc).Unix()
 	default:
 		back := (int(t.Weekday()) + 6) % 7
-		return time.Date(t.Year(), t.Month(), t.Day()-back, 0, 0, 0, 0, loc).Unix()
+		return dayStart(t.Year(), t.Month(), t.Day()-back, loc).Unix()
 	}
 }
 
+// rowNext is the start of the row after the one that starts at start; it is
+// always later than start.
 func (a *reportAnalysis) rowNext(start int64, loc *time.Location) int64 {
-	t := time.Unix(start, 0).In(loc)
+	days := 7
 	switch a.RowKind {
 	case "Hour":
 		return start + 3600
 	case "Day":
-		return time.Date(t.Year(), t.Month(), t.Day()+1, 0, 0, 0, 0, loc).Unix()
-	default:
-		return time.Date(t.Year(), t.Month(), t.Day()+7, 0, 0, 0, 0, loc).Unix()
+		days = 1
 	}
+	// Counted from the middle of the row's first day.
+	t := time.Unix(start, 0).In(loc).Add(12 * time.Hour)
+	next := dayStart(t.Year(), t.Month(), t.Day()+days, loc).Unix()
+	if next <= start {
+		next = start + int64(days)*86400
+	}
+	return next
 }
 
 // ----- the document -----
@@ -653,12 +677,13 @@ func (a *App) handleHostReport(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	key := "report:" + strconv.FormatInt(u.ID, 10)
-	if a.limiter.blocked(key, maxReportsPerUser) {
-		a.audit(ctx, u, clientIP(r), "denied.host.report", "too many reports")
+	if !a.limiter.take(budget{key, maxReportsPerUser}) {
+		if a.limiter.first("report-note:" + strconv.FormatInt(u.ID, 10)) {
+			a.audit(ctx, u, clientIP(r), "denied.host.report", "too many reports")
+		}
 		writeErr(w, http.StatusTooManyRequests, "too many reports, try again later")
 		return
 	}
-	a.limiter.fail(key)
 
 	var n int64
 	if err := a.db.QueryRow(ctx, `SELECT count(*) FROM samples WHERE host_id = $1 AND ts >= to_timestamp($2) AND ts < to_timestamp($3)`,
@@ -1134,8 +1159,19 @@ func reportTicks(from, to int64, loc *time.Location) []reportTick {
 			break
 		}
 	}
+	// Days are counted from the first one, not from the tick before (see
+	// dayStart), and the loop has a bound of its own.
 	t := time.Unix(from, 0).In(loc)
-	for d := time.Date(t.Year(), t.Month(), t.Day()+1, 0, 0, 0, 0, loc); d.Unix() < to; d = time.Date(d.Year(), d.Month(), d.Day()+days, 0, 0, 0, 0, loc) {
+	last := from
+	for i := 1; i <= reportMaxSpan/86400+2; i += days {
+		d := dayStart(t.Year(), t.Month(), t.Day()+i, loc)
+		if d.Unix() >= to {
+			break
+		}
+		if d.Unix() <= last {
+			continue
+		}
+		last = d.Unix()
 		out = append(out, reportTick{d.Unix(), d.Format("02 Jan")})
 	}
 	return out

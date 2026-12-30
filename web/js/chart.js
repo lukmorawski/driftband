@@ -376,7 +376,7 @@ export function buildChartCard(meta) {
     spLoss.innerHTML = `<span class="spk">packet loss:</span> ${lp.toFixed(2)} % avg   ${(lossMax * 100).toFixed(2)} % max   ${(lossMin * 100).toFixed(2)} % min   ${nowLoss.toFixed(2)} % now`;
     spColors.replaceChildren(h("span.spk", "loss colour:"), " ",
       ...spLossBins(sent2).flatMap((b) => [h("span.sp-sq", { style: `background:${b.c}` }), b.label + "  "]));
-    spProbe.innerHTML = `<span class="spk">probe:</span> ${sent2} ICMP Echo Pings (${meta.packet || 56} Bytes) every ${meta.interval || 60}s`;
+    spProbe.innerHTML = `<span class="spk">probe:</span> ${Number(sent2) || 20} ICMP Echo Pings (${Number(meta.packet) || 56} Bytes) every ${Number(meta.interval) || 60}s`;
   }
 
   buildKeys();

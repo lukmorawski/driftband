@@ -35,17 +35,16 @@ echo "==> go vet"
 if gorun "$GO_IMAGE" go vet ./... > "$OUT/vet.txt" 2>&1; then echo "ok"; else cat "$OUT/vet.txt"; status=1; fi
 
 echo "==> go test (security suite, with coverage)"
-# -v so the report can count tests; the coverage profile lands in backend/
-# (mounted as /src) and is moved out afterwards.
-if scripts/security-tests.sh -v -covermode=atomic -coverprofile=/src/.cover.out > "$OUT/test.txt" 2>&1; then
+# -v so the report can count tests; the coverage profile is written
+# straight to the output directory (mounted as /out).
+if SECTEST_OUT="$OUT" scripts/security-tests.sh -v -covermode=atomic -coverprofile=/out/cover.out > "$OUT/test.txt" 2>&1; then
   echo "ok: $(grep -c '^--- PASS' "$OUT/test.txt") passed, $(grep -c '^--- SKIP' "$OUT/test.txt") skipped"
 else
   status=1
   echo "FAILED: $(grep -c '^--- FAIL' "$OUT/test.txt") failed"
   grep -E '^(--- FAIL|FAIL|panic:)' "$OUT/test.txt" | head -20
 fi
-if [ -f backend/.cover.out ]; then
-  mv backend/.cover.out "$OUT/cover.out"
+if [ -f "$OUT/cover.out" ]; then
   gorun -v "$OUT:/out" "$GO_IMAGE" go tool cover -func=/out/cover.out > "$OUT/coverage.txt" 2>&1 || true
   gorun -v "$OUT:/out" "$GO_IMAGE" go tool cover -html=/out/cover.out -o /out/coverage.html >/dev/null 2>&1 || true
   echo "coverage: $(tail -n 1 "$OUT/coverage.txt" | awk '{print $NF}')"

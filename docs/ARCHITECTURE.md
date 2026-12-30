@@ -75,7 +75,8 @@ binary.
    the browser.
 6. **Housekeeper** (`housekeeper.go`). Once at start and then daily it
    deletes samples and rollups older than each organization's retention
-   (1, 2 or 3 years) and clears expired sessions and invitations.
+   (1, 2 or 3 years), clears expired sessions and invitations and removes
+   audit entries older than the instance keeps them.
 
 ## Alerts and notifications
 
@@ -146,9 +147,10 @@ the values into problems that open and close with the alert.
   can turn the first way off for the whole instance (`instance.go`, kept
   in `app_settings`); the sign-in page then offers signing in and nothing
   else.
-- **Roles**: owner, admin, member. Members work with hosts, acknowledge
-  alerts and read everything else except the audit log; owners and admins
-  also manage probe profiles, the team and invitations, imports, retention,
+- **Roles**: owner, admin, member. Members add, edit and move hosts and
+  folders, acknowledge alerts and read everything else except the audit
+  log; owners and admins also delete hosts and folders (the measurements
+  go with them), manage probe profiles, the team and invitations, imports, retention,
   alert rules and notification channels, and read the audit log. A
   **platform administrator** (a flag set only in the database, never
   through the API) sees all organizations, can block or delete them, set
@@ -170,8 +172,9 @@ the values into problems that open and close with the alert.
   email address and no account is created by a sign-in. It replaces the
   password only: enrolled second factors are still asked for.
 - **Rate limiting** (`ratelimit.go`): failed passwords and codes are
-  counted per account and per client address in a 15-minute window, in
-  memory.
+  counted per account, per account and client network, and per client
+  network in a 15-minute window, in memory. An attempt is reserved before
+  it is checked.
 - **Turnstile** (`turnstile.go`, optional): with `TURNSTILE_ENABLE` the
   sign-in, organization and invitation requests must carry the answer of
   a Cloudflare Turnstile widget. The server verifies it with Cloudflare

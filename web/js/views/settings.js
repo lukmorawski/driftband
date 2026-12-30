@@ -166,7 +166,7 @@ function accountTab(body, ctx) {
   const nw2 = h("input", { type: "password", placeholder: "Repeat new password", autocomplete: "new-password" });
   const pErr = h("p.error-text");
   const pwCard = h("div.card",
-    h("h2", "Password"), h("p.sub", "Other sessions are signed out after a change."),
+    h("h2", "Password"), h("p.sub", "Other sessions are signed out after a change, like after any change of how you sign in (address, two-factor, single sign-on)."),
     field("Current password", cur), field("New password", nw), field("Repeat new password", nw2), pErr,
     h("button.btn.primary", { onclick: async () => {
       pErr.textContent = "";
@@ -174,6 +174,11 @@ function accountTab(body, ctx) {
       try { await api.changePassword({ current: cur.value, new: nw.value, confirm: nw2.value }); toast("Password changed", "ok"); cur.value = nw.value = nw2.value = ""; }
       catch (e) { pErr.textContent = e.message; }
     } }, "Change password"),
+    h("p.sub", { style: "margin-top:18px" }, "Signed in on a device you no longer use? This ends every session of your account except this one."),
+    h("button.btn", { id: "end-other-sessions", onclick: async () => {
+      try { const r = await api.endOtherSessions(); toast(r.ended ? `Signed out of ${r.ended} other session${r.ended === 1 ? "" : "s"}` : "No other sessions were signed in", "ok"); }
+      catch (e) { toast(e.message, "err"); }
+    } }, "Sign out everywhere else"),
   );
 
   // single sign-on: the providers this instance offers and which of them
@@ -385,7 +390,7 @@ async function teamTab(body, ctx, canManage) {
 
   async function refreshInvites() {
     clear(invitesBox);
-    invitesBox.append(h("h2", "Invite links"), h("p.sub", "Links expire after 48 hours and can be used once."));
+    invitesBox.append(h("h2", "Invite links"), h("p.sub", "Links expire after 48 hours and can be used once. A link is shown when it is generated; to hand one out again, revoke it and generate a new one."));
     if (canManage) {
       const role = h("select", h("option", { value: "member" }, "Member"), h("option", { value: "admin" }, "Admin"));
       invitesBox.append(h("div.spread", { style: "margin-bottom:16px" },
@@ -399,13 +404,14 @@ async function teamTab(body, ctx, canManage) {
     if (!canManage) { invitesBox.append(h("p.muted", "Only owners and admins can create and view invite links.")); return; }
     const invites = await api.invites();
     if (!invites.length) { invitesBox.append(h("p.muted", "No invite links yet.")); return; }
+    // The link itself is shown once, when it is generated: the server keeps
+    // only what it needs to recognise it.
     const tbl = h("table.tbl",
-      h("thead", h("tr", h("th", "Link"), h("th", "Role"), h("th", "Status"), canManage ? h("th", "") : null)),
+      h("thead", h("tr", h("th", "Created by"), h("th", "Role"), h("th", "Status"), canManage ? h("th", "") : null)),
       h("tbody", ...invites.map((inv) => {
-        const url = inviteUrl(inv.token);
         const status = inv.used ? h("span.badge", "used") : inv.expired ? h("span.badge", "expired") : h("span.badge.ok", "active · " + fmtUntil(inv.expires_at));
         return h("tr",
-          h("td", h("button.btn.sm.ghost", { onclick: () => copy(url), title: url }, "Copy link")),
+          h("td", inv.created_by || h("span.muted", "someone who has left")),
           h("td", h("span.badge" + (inv.role !== "member" ? ".accent" : ""), inv.role)),
           h("td", status),
           canManage ? h("td", { style: "text-align:right" }, (!inv.used && !inv.expired)
@@ -418,7 +424,7 @@ async function teamTab(body, ctx, canManage) {
   function showInviteLink(inv) {
     const url = inviteUrl(inv.token);
     const input = h("input", { type: "text", value: url, readonly: true });
-    const m = modal("Invite link created", "Share this link. It expires in 48 hours and works once.",
+    const m = modal("Invite link created", "Copy this link now and share it: it is not shown again. It expires in 48 hours and works once.",
       [h("div.copyfield", input, h("button.btn.primary", { onclick: () => copy(url) }, "Copy"))],
       [h("button.btn.primary", { onclick: () => m.close() }, "Done")]);
   }

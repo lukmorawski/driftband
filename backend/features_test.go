@@ -299,7 +299,7 @@ func TestHousekeeperRetention(t *testing.T) {
 	if _, err := testDB.Exec(ctx, `INSERT INTO sessions (token, user_id, expires_at) VALUES ('expired-token', $1, now() - interval '1 day')`, o.Member.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := testDB.Exec(ctx, `UPDATE invites SET expires_at = now() - interval '1 hour' WHERE token = $1`, o.InviteToken); err != nil {
+	if _, err := testDB.Exec(ctx, `UPDATE invites SET expires_at = now() - interval '1 hour' WHERE token = $1`, inviteKey(o.InviteToken)); err != nil {
 		t.Fatal(err)
 	}
 	newHousekeeper(testDB).sweep(ctx)
@@ -309,7 +309,7 @@ func TestHousekeeperRetention(t *testing.T) {
 	_ = testDB.QueryRow(ctx, `SELECT count(*) FROM samples WHERE host_id = $1 AND ts >= now() - interval '1 year'`, o.HostID).Scan(&recent)
 	_ = testDB.QueryRow(ctx, `SELECT count(*) FROM sample_rollups WHERE host_id = $1 AND ts < now() - interval '1 year'`, o.HostID).Scan(&oldRoll)
 	_ = testDB.QueryRow(ctx, `SELECT count(*) FROM sessions WHERE token = 'expired-token'`).Scan(&sess)
-	_ = testDB.QueryRow(ctx, `SELECT count(*) FROM invites WHERE token = $1`, o.InviteToken).Scan(&inv)
+	_ = testDB.QueryRow(ctx, `SELECT count(*) FROM invites WHERE token = $1`, inviteKey(o.InviteToken)).Scan(&inv)
 	_ = testDB.QueryRow(ctx, `SELECT count(*) FROM db_size_history WHERE day = current_date`).Scan(&snapshots)
 	if old != 0 || oldRoll != 0 {
 		t.Errorf("%d samples and %d rollups older than the retention survived", old, oldRoll)

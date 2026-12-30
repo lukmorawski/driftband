@@ -119,11 +119,22 @@ test.describe("browser security @security", () => {
     await page.goto("https://evil.example/");
     await expect.poll(() => page.evaluate(() => Object.keys(window.results).length)).toBe(2);
     const results = await page.evaluate(() => window.results);
-    expect([401, "blocked"]).toContain(results.json);
-    expect([401, "blocked"]).toContain(results.plain);
+    expect([401, 403, "blocked"]).toContain(results.json);
+    expect([401, 403, "blocked"]).toContain(results.plain);
     await page.locator("#f button").click();
     await page.waitForLoadState("domcontentloaded");
-    await expect(page.locator("body")).toContainText("not authenticated");
+    await expect(page.locator("body")).toContainText("requests from other sites are not accepted");
+
+    // A form on another host that carries its fields as plain text is
+    // refused as well.
+    const sibling = base.replace("://", "://sibling.");
+    await page.route(sibling + "/**", (route) => route.fulfill({ contentType: "text/html", body: `<!doctype html><title>sibling</title>
+      <form id=f method=post enctype="text/plain" action="${base}/api/nodes">
+        <input name='{"kind":"folder","name":"planted","description":"' value='"}'><button>go</button></form>` }));
+    await page.goto(sibling + "/");
+    await page.locator("#f button").click();
+    await page.waitForLoadState("domcontentloaded");
+    await expect(page.locator("body")).toContainText(/requests from other sites are not accepted|must be application\/json/);
     // nothing happened: still signed in, nothing created
     expect((await context.cookies()).some((c) => c.name === "dband_session")).toBe(true);
     const me = await page.request.get("/api/me");

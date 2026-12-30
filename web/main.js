@@ -1,7 +1,7 @@
 // Driftband SPA entry: routing, auth gate, nav + footer shell.
 import { api } from "./js/api.js";
 import { h, clear, applyTheme, currentTheme, toggleTheme, isWide, icons, avatar } from "./js/ui.js";
-import { renderAuth, renderAccept, renderSsoReturn } from "./js/views/auth.js";
+import { renderAuth, renderAccept, renderSsoReturn, renderPasswordChange } from "./js/views/auth.js";
 import { renderDashboard } from "./js/views/dashboard.js";
 import { renderSettings } from "./js/views/settings.js";
 import { renderFaq } from "./js/views/faq.js";
@@ -61,6 +61,10 @@ async function route() {
   if (!me) {
     clear(root);
     renderAuth(root, { onAuthed: afterAuth });
+    return;
+  }
+  if (me.must_change_password) {
+    renderPasswordChange(root, { me, onDone: afterAuth, onSignOut: doLogout });
     return;
   }
   renderShell(path, params);

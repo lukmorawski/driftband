@@ -14,6 +14,19 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+    # Hardening: only the capabilities the image needs to start (it sets up
+    # its data directory as root and then runs as the postgres user).
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETGID
+      - SETUID
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: ${DB_PIDS_LIMIT:-512}
 
   driftband:
     container_name: driftband
@@ -44,7 +57,9 @@ services:
       SSO_ENTRA_CLIENT_SECRET: ${SSO_ENTRA_CLIENT_SECRET:-}
       SSO_ENTRA_AUTHORITY: ${SSO_ENTRA_AUTHORITY:-}
       NOTIFY_PRIVATE_TARGETS: ${NOTIFY_PRIVATE_TARGETS:-no}
+      PROBE_PRIVATE_TARGETS: ${PROBE_PRIVATE_TARGETS:-}
       REGISTRATION_LIMIT: ${REGISTRATION_LIMIT:-10}
+      AUDIT_RETENTION_DAYS: ${AUDIT_RETENTION_DAYS:-400}
       TRACEROUTE: ${TRACEROUTE:-yes}
       TRACE_FIRST_HOP: ${TRACE_FIRST_HOP:-1}
     # Published on this machine only: the reverse proxy in front connects
@@ -52,6 +67,11 @@ services:
     # different host (docs/CONFIGURATION.md, Reverse proxy and HTTPS).
     ports:
       - "${BIND_ADDRESS:-127.0.0.1}:8080:8080"   # change the host port if 8080 is taken
+    # Ceilings: whatever happens inside, the container cannot take all the
+    # memory or processes of the machine (APP_MEMORY_LIMIT, APP_PIDS_LIMIT in
+    # .env; docs/CONFIGURATION.md, Resource limits).
+    mem_limit: ${APP_MEMORY_LIMIT:-2g}
+    pids_limit: ${APP_PIDS_LIMIT:-2048}
     # Hardening: non-root image user, no capabilities, read-only filesystem.
     # fping uses unprivileged ICMP sockets, enabled by this sysctl.
     read_only: true

@@ -86,7 +86,7 @@ var (
 // validateChannel checks a channel, merging secrets left empty from prev
 // (an update that does not resend a secret keeps the stored one).
 func (a *App) validateChannel(c *channel, prev *channelSecrets) error {
-	c.Name = strings.TrimSpace(c.Name)
+	c.Name = cleanLabel(c.Name)
 	if c.Name == "" || len(c.Name) > 100 {
 		return errors.New("name is required (max 100 characters)")
 	}
@@ -223,6 +223,9 @@ func (a *App) validateChannel(c *channel, prev *channelSecrets) error {
 		if cfg.Auth != "oauth2" {
 			cfg.OAuthProvider, cfg.TenantID, cfg.ClientID, cfg.TokenURL, cfg.Scope = "", "", "", "", ""
 		}
+		if a.mailNeedsAuth(*cfg) {
+			return errMailNeedsAuth
+		}
 		cfg.ChatID, cfg.ZabbixURL, cfg.ZabbixHost = "", "", ""
 		c.Secrets.BotToken, c.Secrets.WebhookURL, c.Secrets.APIToken = "", "", ""
 	}
@@ -289,7 +292,10 @@ func isPublicIP(ip net.IP) bool {
 		ip.IsLinkLocalMulticast() || ip.IsInterfaceLocalMulticast() || ip.IsMulticast() {
 		return false
 	}
-	for _, c := range []string{"100.64.0.0/10", "192.0.0.0/24", "198.18.0.0/15", "240.0.0.0/4", "64:ff9b::/96"} {
+	// Shared and reserved ranges, and the ranges that carry an IPv4 address
+	// inside an IPv6 one (NAT64, 6to4, Teredo).
+	for _, c := range []string{"0.0.0.0/8", "100.64.0.0/10", "192.0.0.0/24", "198.18.0.0/15", "240.0.0.0/4",
+		"64:ff9b::/96", "64:ff9b:1::/48", "2002::/16", "2001::/32"} {
 		if _, n, _ := net.ParseCIDR(c); n.Contains(ip) {
 			return false
 		}
@@ -324,38 +330,60 @@ func (a *App) httpClient() *http.Client {
 		DialContext:           a.dialer(8 * time.Second).DialContext,
 		TLSHandshakeTimeout:   8 * time.Second,
 		ResponseHeaderTimeout: 10 * time.Second,
+		// One request per client: nothing is kept open afterwards.
+		DisableKeepAlives: true,
 	}
 	return &http.Client{Transport: tr, Timeout: 15 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirects are not followed") }}
 }
 
-func (a *App) postJSON(ctx context.Context, target string, body any) error {
+// postJSON posts body to target. Its errors are shown to the people who
+// manage the channel, so they are fixed texts and the status code: what
+// answered at an address somebody typed in is not passed on. echo adds the
+// first line of a refusal; it is for the services whose address is known
+// (Telegram, Slack), where that line says what is wrong with the channel.
+func (a *App) postJSON(ctx context.Context, target string, body any, echo bool) error {
 	j, _ := json.Marshal(body)
 	req, err := http.NewRequestWithContext(ctx, "POST", target, bytes.NewReader(j))
 	if err != nil {
-		return err
+		return errors.New("not a valid address")
 	}
 	req.Header.Set("Content-Type", "application/json")
 	res, err := a.httpClient().Do(req)
 	if err != nil {
-		return redactURL(err, target)
+		return httpError(err)
 	}
 	defer res.Body.Close()
 	msg, _ := io.ReadAll(io.LimitReader(res.Body, 512))
 	if res.StatusCode >= 300 {
-		return fmt.Errorf("HTTP %d: %s", res.StatusCode, strings.TrimSpace(string(msg)))
+		if echo {
+			if line := strings.ToValidUTF8(firstLine(strings.TrimSpace(string(msg))), ""); line != "" {
+				return fmt.Errorf("HTTP %d: %s", res.StatusCode, clip(line, 200))
+			}
+		}
+		return fmt.Errorf("HTTP %d", res.StatusCode)
 	}
 	return nil
 }
 
-// redactURL keeps webhook URLs and bot tokens (both secrets) out of errors
-// that end up in the delivery log.
-func redactURL(err error, target string) error {
-	s := err.Error()
-	if u, perr := url.Parse(target); perr == nil {
-		s = strings.ReplaceAll(s, target, u.Scheme+"://"+u.Host+"/...")
+// httpError names what went wrong with an outbound request without the
+// details of the connection (addresses, ports, the target of a redirect).
+func httpError(err error) error {
+	var cert *tls.CertificateVerificationError
+	var nerr net.Error
+	switch {
+	case errors.Is(err, errPrivateTarget):
+		return errPrivateTarget
+	case errors.As(err, &cert):
+		return errors.New("TLS certificate not accepted")
+	case strings.Contains(err.Error(), "redirects are not followed"):
+		return errors.New("the address answered with a redirect, which is not followed")
+	case errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &nerr) && nerr.Timeout()):
+		return errors.New("no answer in time")
+	case errors.Is(err, context.Canceled):
+		return errors.New("cancelled")
 	}
-	return errors.New(s)
+	return errors.New("could not connect")
 }
 
 // ----- messages and delivery -----
@@ -403,7 +431,7 @@ func (a *App) deliver(ctx context.Context, c *channel, m alertMessage) error {
 		target := a.telegramAPI + "/bot" + c.Secrets.BotToken + "/sendMessage"
 		err := a.postJSON(ctx, target, map[string]any{
 			"chat_id": c.Config.ChatID, "text": b.String(), "parse_mode": "HTML", "disable_web_page_preview": true,
-		})
+		}, true)
 		if err != nil {
 			return errors.New(strings.ReplaceAll(err.Error(), c.Secrets.BotToken, "<token>"))
 		}
@@ -416,9 +444,10 @@ func (a *App) deliver(ctx context.Context, c *channel, m alertMessage) error {
 		if m.Link != "" {
 			text += "\n<" + m.Link + "|Open in Driftband>"
 		}
-		return a.postJSON(ctx, c.Secrets.WebhookURL, map[string]any{"text": text})
+		u, _ := url.Parse(c.Secrets.WebhookURL)
+		return a.postJSON(ctx, c.Secrets.WebhookURL, map[string]any{"text": text}, u != nil && u.Hostname() == "hooks.slack.com")
 	case "teams":
-		return a.postJSON(ctx, c.Secrets.WebhookURL, teamsCard(m))
+		return a.postJSON(ctx, c.Secrets.WebhookURL, teamsCard(m), false)
 	case "email":
 		return a.sendMail(ctx, c, m)
 	case "zabbix":
@@ -441,9 +470,9 @@ func teamsCard(m alertMessage) map[string]any {
 	} else if m.Neutral {
 		color = "Warning"
 	}
-	body := []any{map[string]any{"type": "TextBlock", "text": m.Title, "weight": "Bolder", "size": "Medium", "color": color, "wrap": true}}
+	body := []any{map[string]any{"type": "TextBlock", "text": teamsEscape(m.Title), "weight": "Bolder", "size": "Medium", "color": color, "wrap": true}}
 	for _, l := range m.Lines {
-		body = append(body, map[string]any{"type": "TextBlock", "text": l, "wrap": true, "spacing": "Small"})
+		body = append(body, map[string]any{"type": "TextBlock", "text": teamsEscape(l), "wrap": true, "spacing": "Small"})
 	}
 	card := map[string]any{"$schema": "http://adaptivecards.io/schemas/adaptive-card.json", "type": "AdaptiveCard", "version": "1.4", "body": body}
 	if m.Link != "" {
@@ -453,23 +482,72 @@ func teamsCard(m alertMessage) map[string]any {
 		"contentType": "application/vnd.microsoft.card.adaptive", "content": card}}}
 }
 
+// teamsEscape keeps the text of a card text: a TextBlock reads a subset of
+// Markdown, and names and notes written by people must not turn into links
+// or formatting.
+var teamsEscaper = strings.NewReplacer(`\`, `\\`, "*", `\*`, "_", `\_`, "[", `\[`, "]", `\]`, "(", `\(`, ")", `\)`, "#", `\#`, "`", "\\`")
+
+func teamsEscape(s string) string { return teamsEscaper.Replace(s) }
+
 // ----- email -----
+
+// smtpReadLimit is how much a mail server may send during one delivery,
+// TLS handshake included. A session is a few short replies; a server that
+// keeps sending is cut off instead of being read into memory.
+const smtpReadLimit = 256 << 10
+
+var errSMTPTooMuch = errors.New("the mail server sent more than a mail server would")
+
+// cappedConn fails reads once more than left bytes have arrived.
+type cappedConn struct {
+	net.Conn
+	left int64
+}
+
+func (c *cappedConn) Read(p []byte) (int, error) {
+	if c.left <= 0 {
+		return 0, errSMTPTooMuch
+	}
+	if int64(len(p)) > c.left {
+		p = p[:c.left]
+	}
+	n, err := c.Conn.Read(p)
+	c.left -= int64(n)
+	return n, err
+}
+
+// errMailNeedsAuth: see validateChannel.
+var errMailNeedsAuth = errors.New("a mail server on the internet must be signed in to (password or OAuth 2.0) on port 465 or 587")
+
+// mailNeedsAuth reports an email channel that would hand messages to a
+// public mail server without signing in. Delivery without signing in is
+// for a relay on the operator's own network (NOTIFY_PRIVATE_TARGETS).
+func (a *App) mailNeedsAuth(cfg channelConfig) bool {
+	if a.allowPrivateTargets || a.privateTargets {
+		return false
+	}
+	return cfg.Auth == "none" || cfg.Auth == "" || (cfg.Port != 465 && cfg.Port != 587)
+}
 
 // sendMail delivers one message. Its errors are shown to the people who
 // manage the channel, so they carry the mail server's own replies and
 // otherwise fixed texts: never bytes of whatever else answered on that port.
 func (a *App) sendMail(ctx context.Context, c *channel, m alertMessage) error {
 	cfg := c.Config
+	if a.mailNeedsAuth(cfg) {
+		return errMailNeedsAuth
+	}
 	addr := net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))
 	deadline, _ := ctx.Deadline()
-	conn, err := a.dialer(10*time.Second).DialContext(ctx, "tcp", addr)
+	raw, err := a.dialer(10*time.Second).DialContext(ctx, "tcp", addr)
 	if err != nil {
 		if errors.Is(err, errPrivateTarget) {
 			return errPrivateTarget
 		}
 		return errors.New("could not connect to the mail server")
 	}
-	_ = conn.SetDeadline(deadline)
+	_ = raw.SetDeadline(deadline)
+	var conn net.Conn = &cappedConn{Conn: raw, left: smtpReadLimit}
 	tlsCfg := &tls.Config{ServerName: cfg.Host, MinVersion: tls.VersionTLS12}
 	if cfg.Security == "tls" {
 		tc := tls.Client(conn, tlsCfg)
@@ -625,7 +703,7 @@ func (a *App) oauthToken(ctx context.Context, cfg channelConfig, secret string) 
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	res, err := a.httpClient().Do(req)
 	if err != nil {
-		return "", err
+		return "", httpError(err)
 	}
 	defer res.Body.Close()
 	var out struct {
@@ -789,7 +867,7 @@ type channelInput struct {
 }
 
 func (a *App) requireAdmin(w http.ResponseWriter, r *http.Request, action string) bool {
-	if u := userFrom(r); u.Role == "member" {
+	if u := userFrom(r); !canManage(u.Role) {
 		a.deny(w, r, action, "only owners and admins can manage notifications")
 		return false
 	}
@@ -828,6 +906,19 @@ func (a *App) handleCreateChannel(w http.ResponseWriter, r *http.Request) {
 	var in channelInput
 	if err := readJSON(r, &in); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid body")
+		return
+	}
+	if !a.channelSaveAllowed(w, r) {
+		return
+	}
+	// counted and added one at a time per organization, so that requests
+	// arriving together cannot each fit under the ceiling
+	leave, err := a.creates.enter(r.Context(), u.OrgID)
+	if err != nil {
+		return
+	}
+	defer leave()
+	if !a.underQuota(w, r, "notify_channels", maxChannelsPerOrg, "notification channels") {
 		return
 	}
 	c := &channel{OrgID: u.OrgID, Name: in.Name, Kind: in.Kind, Enabled: in.Enabled == nil || *in.Enabled, Config: in.Config, Secrets: in.Secrets}
@@ -880,8 +971,18 @@ func (a *App) handleUpdateChannel(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "the kind of a channel cannot be changed")
 		return
 	}
+	if !a.channelSaveAllowed(w, r) {
+		return
+	}
+	given := in.Secrets
 	if err := a.validateChannel(c, &prev.Secrets); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	// A stored secret stays with the place it was entered for: when the
+	// server it is sent to changes, it has to be typed again.
+	if what := secretNeededAgain(prev, c, given); what != "" {
+		writeErr(w, http.StatusBadRequest, "enter the "+what+" again: the server it is sent to has changed")
 		return
 	}
 	sealed, err := a.sealChannel(c)
@@ -896,6 +997,105 @@ func (a *App) handleUpdateChannel(w http.ResponseWriter, r *http.Request) {
 	}
 	a.audit(ctx, u, clientIP(r), "notify.channel_update", c.Kind+" "+c.Name+map[bool]string{true: "", false: " (disabled)"}[c.Enabled])
 	writeJSON(w, http.StatusOK, channelView(c))
+}
+
+// secretNeededAgain names the stored secret an update would send to another
+// server than the one it was saved for, or "" when there is none.
+func secretNeededAgain(prev, next *channel, given channelSecrets) string {
+	blank := func(s string) bool { return strings.TrimSpace(s) == "" }
+	switch next.Kind {
+	case "email":
+		moved := !strings.EqualFold(prev.Config.Host, next.Config.Host) || prev.Config.Port != next.Config.Port
+		if next.Config.Auth == "password" && prev.Config.Auth == "password" && moved && blank(given.Password) {
+			return "password"
+		}
+		if next.Config.Auth == "oauth2" && prev.Config.Auth == "oauth2" && blank(given.ClientSecret) &&
+			(prev.Config.TokenURL != next.Config.TokenURL || moved) {
+			return "client secret"
+		}
+	case "zabbix":
+		if prev.Config.ZabbixURL != next.Config.ZabbixURL && blank(given.APIToken) {
+			return "API token"
+		}
+	}
+	return ""
+}
+
+// What one organization can hold. The numbers are far above what a team
+// uses; they are there because each of these is stored, listed or evaluated
+// on behalf of whoever created it.
+const (
+	maxChannelsPerOrg = 100
+	maxRulesPerOrg    = 500
+	maxFoldersPerOrg  = 2000
+	maxProfilesPerOrg = 100
+)
+
+// quotaTables are the tables underQuota may count.
+var quotaTables = map[string]bool{"notify_channels": true, "alert_rules": true, "probe_profiles": true}
+
+// underQuota writes a 409 when the organization already has limit rows in
+// table. Callers hold the organization's create gate, so requests
+// arriving together are counted one after another.
+func (a *App) underQuota(w http.ResponseWriter, r *http.Request, table string, limit int, what string) bool {
+	if !quotaTables[table] {
+		panic("underQuota: " + table)
+	}
+	var n int
+	if err := a.db.QueryRow(r.Context(), `SELECT count(*) FROM `+table+` WHERE org_id = $1`, userFrom(r).OrgID).Scan(&n); err != nil {
+		writeErr(w, http.StatusInternalServerError, "query failed")
+		return false
+	}
+	if n >= limit {
+		writeErr(w, http.StatusConflict, fmt.Sprintf("an organization can have %d %s", limit, what))
+		return false
+	}
+	return true
+}
+
+// channelSaveAllowed draws on the organization's budget of channel saves:
+// checking a channel makes this server look names up.
+func (a *App) channelSaveAllowed(w http.ResponseWriter, r *http.Request) bool {
+	u := userFrom(r)
+	if !a.limiter.take(budget{"notify-save:" + strconv.FormatInt(u.OrgID, 10), maxChannelSaves}) {
+		writeErr(w, http.StatusTooManyRequests, "too many changes to channels, try again later")
+		return false
+	}
+	return true
+}
+
+// deliverSlots bounds the notifications on their way at the same time,
+// whatever number of alerts fired together.
+var deliverSlots = make(chan struct{}, 32)
+
+var errDeliveryBudget = errors.New("not sent: this organization has sent as many notifications as a test instance allows for now")
+
+// send delivers an alert's message to a channel for the organization: in
+// its turn, within the organization's budget where there is one (a test
+// instance), with retries. A failure inside a delivery stays inside it.
+func (a *App) send(ctx context.Context, c *channel, m alertMessage) (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			log.Printf("notify: delivery to channel %d failed unexpectedly: %v", c.ID, p)
+			err = errors.New("delivery failed")
+		}
+	}()
+	if a.strict(ctx, c.OrgID) {
+		cost := 1
+		if c.Kind == "email" {
+			cost = max(len(c.Config.To), 1)
+		}
+		if !a.limiter.takeN("notify-sent:"+strconv.FormatInt(c.OrgID, 10), maxTestDeliveries, cost) {
+			return errDeliveryBudget
+		}
+	}
+	select {
+	case deliverSlots <- struct{}{}:
+		defer func() { <-deliverSlots }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	return a.deliverWithRetry(ctx, c, m)
 }
 
 func (a *App) handleDeleteChannel(w http.ResponseWriter, r *http.Request) {
@@ -938,12 +1138,13 @@ func (a *App) handleTestChannel(w http.ResponseWriter, r *http.Request) {
 	// A test makes this server connect and send on request, so an
 	// organization gets a budget of them.
 	testKey := "notify-test:" + strconv.FormatInt(u.OrgID, 10)
-	if a.limiter.blocked(testKey, maxChannelTests) {
-		a.audit(ctx, u, clientIP(r), "denied.notify.channel_test", "too many test messages")
+	if !a.limiter.take(budget{testKey, maxChannelTests}) {
+		if a.limiter.first(testKey + " note") {
+			a.audit(ctx, u, clientIP(r), "denied.notify.channel_test", "too many test messages")
+		}
 		writeErr(w, http.StatusTooManyRequests, "too many test messages, try again later")
 		return
 	}
-	a.limiter.fail(testKey)
 	m := alertMessage{Event: "test", Title: "Driftband test notification", Neutral: true,
 		Lines: []string{"Channel \"" + c.Name + "\" works.", "Sent by " + u.Email + "."}, Link: a.appURL}
 	derr := a.deliver(ctx, c, m)

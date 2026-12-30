@@ -76,7 +76,9 @@ now=$(major "$(sql 'show server_version_num')")
   || { echo "the new database is not empty: refusing to restore over it" >&2; exit 1; }
 
 echo "==> restoring"
-dc exec -T db pg_restore -U driftband -d driftband --exit-on-error < "$DUMP"
+# Without access rights: the application grants them again when it starts,
+# to a role the new server does not have yet.
+dc exec -T db pg_restore -U driftband -d driftband --exit-on-error --no-acl < "$DUMP"
 sql 'analyze' >/dev/null
 
 after=$(sql "$COUNTS")

@@ -95,6 +95,16 @@ CREATE TABLE IF NOT EXISTS user_avatars (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- A password set by a platform administrator is temporary: it signs in
+-- until temp_password_expires and must be replaced first.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password  BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS temp_password_expires TIMESTAMPTZ;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'users_role_check') THEN
+    ALTER TABLE users ADD CONSTRAINT users_role_check CHECK (role IN ('owner', 'admin', 'member'));
+  END IF;
+END $$;
+
 -- token is the SHA-256 (hex) of the session token in the cookie, never the
 -- token itself (auth.go: sessionKey).
 CREATE TABLE IF NOT EXISTS sessions (
@@ -117,6 +127,16 @@ CREATE TABLE IF NOT EXISTS invites (
   expires_at TIMESTAMPTZ NOT NULL,
   used_at    TIMESTAMPTZ
 );
+-- token is the SHA-256 (hex) of the token in the invitation link (auth.go:
+-- inviteKey). A row whose token is 43 characters long holds the token
+-- itself, the format before digests: it is converted once and the link
+-- keeps working.
+UPDATE invites SET token = encode(sha256(convert_to(token, 'UTF8')), 'hex') WHERE length(token) = 43;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'invites_role_check') THEN
+    ALTER TABLE invites ADD CONSTRAINT invites_role_check CHECK (role IN ('admin', 'member'));
+  END IF;
+END $$;
 -- The number an invitation is listed and revoked by; the token is the
 -- credential in the link and is not used to address the row.
 ALTER TABLE invites ADD COLUMN IF NOT EXISTS id BIGSERIAL;
@@ -300,6 +320,9 @@ CREATE TABLE IF NOT EXISTS alert_state (
 ALTER TABLE alert_state ADD COLUMN IF NOT EXISTS acked_at TIMESTAMPTZ;
 ALTER TABLE alert_state ADD COLUMN IF NOT EXISTS acked_by TEXT;
 ALTER TABLE alert_state ADD COLUMN IF NOT EXISTS ack_note TEXT;
+-- The rule's channels were told that somebody took the incident: once for
+-- an incident, until it is over.
+ALTER TABLE alert_state ADD COLUMN IF NOT EXISTS ack_announced BOOLEAN NOT NULL DEFAULT false;
 
 -- Trace the route to the host when the rule starts alerting for it.
 ALTER TABLE alert_rules ADD COLUMN IF NOT EXISTS trace_on_alert BOOLEAN NOT NULL DEFAULT false;

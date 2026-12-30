@@ -241,12 +241,14 @@ func orient(src *image.NRGBA, o int) *image.NRGBA {
 func (a *App) handleAvatarSet(w http.ResponseWriter, r *http.Request) {
 	u := userFrom(r)
 	key := "avatar-user:" + strconv.FormatInt(u.ID, 10)
-	if a.limiter.blocked(key, avatarUploadsMax) {
-		a.audit(r.Context(), u, clientIP(r), "denied.account.avatar_set", "too many uploads")
+	// Every upload counts, accepted or not.
+	if !a.limiter.take(budget{key, avatarUploadsMax}) {
+		if a.limiter.first("avatar-note:" + strconv.FormatInt(u.ID, 10)) {
+			a.audit(r.Context(), u, clientIP(r), "denied.account.avatar_set", "too many uploads")
+		}
 		writeErr(w, http.StatusTooManyRequests, "too many uploads, try again later")
 		return
 	}
-	a.limiter.fail(key) // counts every upload, accepted or not
 	if r.ContentLength > avatarBodyLimit {
 		writeErr(w, http.StatusRequestEntityTooLarge, "the picture is larger than 5 MB")
 		return

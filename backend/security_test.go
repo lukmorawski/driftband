@@ -11,6 +11,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"io"
 	"log"
@@ -107,6 +108,8 @@ var securityMatrix = map[string]routeSpec{
 		call: func(e *env, o *org, a *actor) (string, any) {
 			return "/api/account/password", map[string]any{"current": a.Password, "new": "Changed-pass-123", "confirm": "Changed-pass-123"}
 		}},
+	"POST /api/account/sessions/end-others": {minRole: "member", audit: "account.sessions_end",
+		call: func(e *env, o *org, a *actor) (string, any) { return "/api/account/sessions/end-others", nil }},
 	"POST /api/account/email": {minRole: "member", audit: "account.email_change",
 		call: func(e *env, o *org, a *actor) (string, any) {
 			return "/api/account/email", map[string]any{"email": uniqueEmail("newmail"), "password": a.Password}
@@ -202,7 +205,7 @@ var securityMatrix = map[string]routeSpec{
 		call: func(e *env, o *org, a *actor) (string, any) {
 			return pathf("/api/nodes/%d/move", o.HostID), map[string]any{"parent_id": nil, "position": 0}
 		}},
-	"DELETE /api/nodes/{id}": {minRole: "member", audit: "host.delete", idor: true,
+	"DELETE /api/nodes/{id}": {minRole: "admin", audit: "host.delete", idor: true,
 		call: func(e *env, o *org, a *actor) (string, any) { return pathf("/api/nodes/%d", o.HostID), nil }},
 	"POST /api/import/smokeping": {minRole: "admin", audit: "import.smokeping",
 		call: func(e *env, o *org, a *actor) (string, any) {
@@ -556,7 +559,7 @@ func assertVictimIntact(t *testing.T, o *org) {
 	if n != 1 {
 		t.Errorf("victim member was removed")
 	}
-	_ = testDB.QueryRow(ctx, `SELECT count(*) FROM invites WHERE token = $1`, o.InviteToken).Scan(&n)
+	_ = testDB.QueryRow(ctx, `SELECT count(*) FROM invites WHERE token = $1`, inviteKey(o.InviteToken)).Scan(&n)
 	if n != 1 {
 		t.Errorf("victim invite was revoked")
 	}
@@ -778,9 +781,12 @@ func TestSessionCookieFlags(t *testing.T) {
 	if c.Secure {
 		t.Error("plain-HTTP login set a Secure cookie (would break local use)")
 	}
-	c = e.login(o.Owner.Email, o.Owner.Password, "", "X-Forwarded-Proto: https").cookie(sessionCookie)
-	if c == nil || !c.Secure {
-		t.Error("HTTPS (via trusted proxy) login must set a Secure cookie")
+	// Over TLS the cookie carries the __Host- prefix (Secure, Path=/, no
+	// Domain), and the one without the prefix is not set.
+	tls := e.login(o.Owner.Email, o.Owner.Password, "", "X-Forwarded-Proto: https")
+	c = tls.cookie(sessionCookieTLS)
+	if c == nil || !c.Secure || c.Path != "/" || c.Domain != "" || !c.HttpOnly || tls.cookie(sessionCookie) != nil {
+		t.Errorf("HTTPS (via trusted proxy) login must set a Secure __Host- cookie only: %+v", c)
 	}
 	// The cookie that ends a session (sign-out, or a request with a dead
 	// session) carries the same attributes, so browsers match and drop it.
@@ -788,7 +794,7 @@ func TestSessionCookieFlags(t *testing.T) {
 		"logout":       e.req(o.Admin, "POST", "/api/auth/logout", nil, "X-Forwarded-Proto: https"),
 		"dead session": e.req(&actor{Token: "no-such-session"}, "GET", "/api/me", nil, "X-Forwarded-Proto: https"),
 	} {
-		c := r.cookie(sessionCookie)
+		c := r.cookie(sessionCookieTLS)
 		if c == nil || c.Value != "" || c.MaxAge >= 0 || !c.HttpOnly || c.SameSite != http.SameSiteLaxMode || !c.Secure || c.Path != "/" {
 			t.Errorf("%s: clearing cookie must be empty, expired, HttpOnly, SameSite=Lax, Secure over HTTPS: %+v", name, c)
 		}
@@ -986,7 +992,7 @@ func TestInvites(t *testing.T) {
 	// Expired.
 	r = e.must(e.req(o.Owner, "POST", "/api/invites", map[string]any{"role": "member"}), 200, "invite")
 	tok := r.JSON["token"].(string)
-	_, _ = testDB.Exec(context.Background(), `UPDATE invites SET expires_at = now() - interval '1 second' WHERE token = $1`, tok)
+	_, _ = testDB.Exec(context.Background(), `UPDATE invites SET expires_at = now() - interval '1 second' WHERE token = $1`, inviteKey(tok))
 	if r := e.req(anon, "POST", "/api/auth/accept-invite", map[string]any{"token": tok, "email": uniqueEmail("j3"), "password": "Joiner-pass-1234"}); r.Status != 410 {
 		t.Errorf("expired invite accepted: %d", r.Status)
 	}
@@ -1165,7 +1171,7 @@ func TestSecurityHeaders(t *testing.T) {
 			}
 		}
 		csp := r.Header.Get("Content-Security-Policy")
-		for _, d := range []string{"default-src 'self'", "script-src 'self'", "frame-ancestors 'none'", "object-src 'none'", "base-uri 'self'"} {
+		for _, d := range []string{"default-src 'self'", "script-src 'self'", "frame-ancestors 'none'", "object-src 'none'", "base-uri 'none'"} {
 			if !strings.Contains(csp, d) {
 				t.Errorf("%s: CSP lacks %q", path, d)
 			}
@@ -1202,13 +1208,13 @@ func TestStaticCaching(t *testing.T) {
 	e := newEnv(t)
 	o := e.newOrg("cache")
 	for path, want := range map[string]string{
-		"/app.js?v=0123456789": "public, max-age=31536000, immutable",
-		"/app.js":              "public, max-age=60",
-		"/":                    "public, max-age=60",
-		"/some/client/route":   "public, max-age=60",
-		"/some/route?v=1":      "public, max-age=60",
-		"/?v=1":                "public, max-age=60",
-		"/api/me":              "no-store",
+		"/app.js?v=" + fmt.Sprintf("%x", sha256.Sum256([]byte("console.log(1)")))[:10]: "public, max-age=31536000, immutable",
+		"/app.js":            "public, max-age=60",
+		"/":                  "public, max-age=60",
+		"/some/client/route": "public, max-age=60",
+		"/some/route?v=1":    "public, max-age=60",
+		"/?v=1":              "public, max-age=60",
+		"/api/me":            "no-store",
 	} {
 		if got := e.must(e.req(o.Member, "GET", path, nil), 200, path).Header.Get("Cache-Control"); got != want {
 			t.Errorf("%s: Cache-Control %q, want %q", path, got, want)

@@ -168,6 +168,8 @@ func (t *tracer) run(ctx context.Context, hostID int64, addr string) ([]traceHop
 	// #nosec G204 -- fixed program and options; the address is validated above and follows "--"
 	cmd := exec.CommandContext(ctx, t.path, "-n", "-I", "-q", "1", "-w", "1",
 		"-f", strconv.Itoa(t.firstHop), "-m", strconv.Itoa(traceMaxHops), "--", addr)
+	cmd.Env = childEnv()
+	cmd.WaitDelay = 2 * time.Second
 	out, err := cmd.Output()
 	if len(out) > 1<<16 {
 		out = out[:1<<16]
@@ -216,6 +218,18 @@ func traceChange(prev, cur []traceHop) string {
 func (a *App) traceHost(ctx context.Context, orgID, hostID int64, addr, reason, by string) (*hostTrace, error) {
 	if a.tracer == nil {
 		return nil, errors.New("route tracing is not available on this instance")
+	}
+	// Where only public addresses are monitored, the route is traced to
+	// the address the name stands for right now, checked first.
+	if a.publicTargetsOnly(ctx, orgID) {
+		public, known, err := publicAddress(ctx, addr)
+		if err != nil {
+			return nil, err
+		}
+		if !known {
+			return nil, errors.New("the route could not be traced (does the address resolve?)")
+		}
+		addr = public
 	}
 	hops, reached, err := a.tracer.run(ctx, hostID, addr)
 	if err != nil {

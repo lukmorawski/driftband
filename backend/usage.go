@@ -151,7 +151,7 @@ func (a *App) handleUsage(w http.ResponseWriter, r *http.Request) {
 		options = append(options, o)
 	}
 
-	limit, count := a.hostQuota(ctx, u.OrgID)
+	limit, count := a.hostQuota(ctx, a.db, u.OrgID)
 	if len(hosts) > 12 {
 		hosts = hosts[:12]
 	}

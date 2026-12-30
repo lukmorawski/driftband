@@ -172,8 +172,9 @@ func (rw *rollupWorker) pass(ctx context.Context) {
 				continue
 			}
 			cur = alignDown(first.Unix(), top)
+			// Every new host passes here: a line of the log, not an entry
+			// of the audit log.
 			log.Printf("rollup: backfilling host %d from %s", h.id, first.UTC().Format(time.DateOnly))
-			auditSystemDB(ctx, rw.db, "", "", "system.rollup_backfill", fmt.Sprintf("host %d from %s", h.id, first.UTC().Format(time.DateOnly)))
 		}
 		// One day per transaction keeps backfill transactions short.
 		for cur < target && ctx.Err() == nil {

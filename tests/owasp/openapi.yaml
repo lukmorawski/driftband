@@ -201,6 +201,9 @@ paths:
                 email: { type: string, format: email, example: new@example.com }
                 password: { type: string, example: Register-pass-123 }
       responses: { "200": { $ref: "#/components/responses/ok" } }
+  /api/account/sessions/end-others:
+    post:
+      responses: { "200": { $ref: "#/components/responses/ok" } }
   /api/account/name:
     post:
       requestBody:

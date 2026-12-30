@@ -70,8 +70,8 @@ func (a *App) handleUpdateName(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid body")
 		return
 	}
-	in.FirstName = strings.TrimSpace(in.FirstName)
-	in.LastName = strings.TrimSpace(in.LastName)
+	in.FirstName = cleanLabel(in.FirstName)
+	in.LastName = cleanLabel(in.LastName)
 	if len(in.FirstName) > 100 || len(in.LastName) > 100 {
 		writeErr(w, http.StatusBadRequest, "name too long")
 		return
@@ -101,6 +101,10 @@ func (a *App) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "the new password must have 8 to 200 characters")
 		return
 	}
+	if weakPassword(in.New, u.Email) {
+		writeErr(w, http.StatusBadRequest, weakPasswordMsg)
+		return
+	}
 	if in.New != in.Confirm {
 		writeErr(w, http.StatusBadRequest, "new passwords do not match")
 		return
@@ -110,19 +114,17 @@ func (a *App) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	if !a.checkPassword(w, r, u, in.Current, "account.password_change", "current password is incorrect") {
 		return
 	}
-	nph, err := hashPassword(in.New)
+	nph, err := hashPassword(ctx, in.New)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "hash failed")
+		writeBusy(w)
 		return
 	}
-	if _, err := a.db.Exec(ctx, `UPDATE users SET password_hash = $1 WHERE id = $2`, nph, u.ID); err != nil {
+	if _, err := a.db.Exec(ctx, `UPDATE users SET password_hash = $1, must_change_password = false, temp_password_expires = NULL WHERE id = $2`, nph, u.ID); err != nil {
 		writeErr(w, http.StatusInternalServerError, "update failed")
 		return
 	}
-	// Invalidate other sessions for safety; keep the current one.
-	if c, err := r.Cookie(sessionCookie); err == nil {
-		_, _ = a.db.Exec(ctx, `DELETE FROM sessions WHERE user_id = $1 AND token <> $2`, u.ID, sessionKey(c.Value))
-	}
+	// Other sessions end; this one stays.
+	a.endOtherSessions(r, u.ID)
 	a.audit(ctx, u, clientIP(r), "account.password_change", "")
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -147,6 +149,15 @@ func (a *App) handleChangeEmail(w http.ResponseWriter, r *http.Request) {
 	if !a.checkPassword(w, r, u, in.Password, "account.email_change", "password is incorrect") {
 		return
 	}
+	// Every change counts, also one refused with "already in use": the
+	// answer says whether an address has an account.
+	if !a.limiter.take(budget{"email-change:" + strconv.FormatInt(u.ID, 10), maxEmailChanges}) {
+		if a.limiter.first("email-change-note:" + strconv.FormatInt(u.ID, 10)) {
+			a.audit(ctx, u, clientIP(r), "denied.account.email_change", "too many changes")
+		}
+		writeErr(w, http.StatusTooManyRequests, "too many changes, try again later")
+		return
+	}
 	if _, err := a.db.Exec(ctx, `UPDATE users SET email = $1 WHERE id = $2`, in.Email, u.ID); err != nil {
 		if isUniqueViolation(err) {
 			writeErr(w, http.StatusConflict, "email already in use")
@@ -155,8 +166,17 @@ func (a *App) handleChangeEmail(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "update failed")
 		return
 	}
+	a.endOtherSessions(r, u.ID)
 	a.audit(ctx, u, clientIP(r), "account.email_change", u.Email+" -> "+in.Email)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// handleEndOtherSessions signs the user out everywhere but here.
+func (a *App) handleEndOtherSessions(w http.ResponseWriter, r *http.Request) {
+	u := userFrom(r)
+	n := a.endOtherSessions(r, u.ID)
+	a.audit(r.Context(), u, clientIP(r), "account.sessions_end", strconv.FormatInt(n, 10)+" other sessions ended")
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "ended": n})
 }
 
 // checkPassword re-verifies the signed-in user's password before a sensitive
@@ -164,18 +184,33 @@ func (a *App) handleChangeEmail(w http.ResponseWriter, r *http.Request) {
 // written the response (and audited the refusal).
 func (a *App) checkPassword(w http.ResponseWriter, r *http.Request, u *currentUser, pw, action, msg string) bool {
 	key := "pw-user:" + strconv.FormatInt(u.ID, 10)
-	if a.limiter.blocked(key, maxFailsPerAccount) {
-		a.audit(r.Context(), u, clientIP(r), "denied."+action, "too many failed password attempts")
+	if len(pw) > 200 {
+		// No stored password is this long: refused without a look.
+		writeErr(w, http.StatusForbidden, msg)
+		return false
+	}
+	// Reserved before the check and given back when the password is right
+	// (see handleLogin).
+	if !a.limiter.take(budget{key, maxFailsPerAccount}) {
+		if a.limiter.first("pw-user-note:" + strconv.FormatInt(u.ID, 10)) {
+			a.audit(r.Context(), u, clientIP(r), "denied."+action, "too many failed password attempts")
+		}
 		writeErr(w, http.StatusTooManyRequests, "too many failed attempts, try again later")
 		return false
 	}
 	var ph string
 	if err := a.db.QueryRow(r.Context(), `SELECT password_hash FROM users WHERE id = $1`, u.ID).Scan(&ph); err != nil {
+		a.limiter.refund(key)
 		writeErr(w, http.StatusInternalServerError, "db error")
 		return false
 	}
-	if !verifyPassword(pw, ph) {
-		a.limiter.fail(key)
+	ok, err := verifyPassword(r.Context(), pw, ph)
+	if err != nil {
+		a.limiter.refund(key)
+		writeBusy(w)
+		return false
+	}
+	if !ok {
 		a.deny(w, r, action, msg)
 		return false
 	}
@@ -186,7 +221,7 @@ func (a *App) checkPassword(w http.ResponseWriter, r *http.Request, u *currentUs
 // handleSetRetention sets how many years of history the housekeeper keeps.
 func (a *App) handleSetRetention(w http.ResponseWriter, r *http.Request) {
 	u := userFrom(r)
-	if u.Role == "member" {
+	if !canManage(u.Role) {
 		a.deny(w, r, "org.retention_change", "only owners and admins can change retention")
 		return
 	}

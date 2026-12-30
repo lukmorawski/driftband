@@ -426,22 +426,35 @@ func (a *App) ssoBegin(w http.ResponseWriter, r *http.Request, p *ssoProvider, i
 		return "", err
 	}
 	f := &ssoFlow{provider: p, binder: randomToken(), nonce: randomToken(), verifier: randomToken(),
-		intent: intent, userID: userID, ip: clientIP(r)}
+		intent: intent, userID: userID, ip: rateAddr(clientIP(r))}
 	state := intent + "." + randomToken()
 	s := a.sso
 	s.mu.Lock()
 	now := s.now()
+	// A full table makes room by dropping the flow that has waited longest:
+	// of this client network when it holds its share, of all otherwise.
+	// A new flow is never refused.
 	same := 0
+	var oldest, oldestSame string
 	for k, v := range s.flows {
 		if now.After(v.expires) {
 			delete(s.flows, k)
-		} else if v.ip == f.ip {
+			continue
+		}
+		if oldest == "" || v.expires.Before(s.flows[oldest].expires) {
+			oldest = k
+		}
+		if v.ip == f.ip {
 			same++
+			if oldestSame == "" || v.expires.Before(s.flows[oldestSame].expires) {
+				oldestSame = k
+			}
 		}
 	}
-	if len(s.flows) >= ssoMaxFlows || same >= ssoMaxFlowsIP {
-		s.mu.Unlock()
-		return "", errors.New("too many sign-ins in progress")
+	if same >= ssoMaxFlowsIP {
+		delete(s.flows, oldestSame)
+	} else if len(s.flows) >= ssoMaxFlows {
+		delete(s.flows, oldest)
 	}
 	f.expires = now.Add(ssoFlowTTL)
 	s.flows[state] = f
@@ -517,6 +530,12 @@ func (a *App) handleSSOStart(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "this sign-in method is not available")
 		return
 	}
+	// A sign-in starts when somebody follows the link, not when a page
+	// names this address as a picture or a script.
+	if d := r.Header.Get("Sec-Fetch-Dest"); d != "" && d != "document" {
+		writeErr(w, http.StatusBadRequest, "open this address as a page")
+		return
+	}
 	target, err := a.ssoBegin(w, r, p, "login", 0)
 	if err != nil {
 		log.Printf("sso: %s: cannot start a sign-in: %v", p.id, err)
@@ -535,20 +554,28 @@ func (a *App) handleSSOFinish(w http.ResponseWriter, r *http.Request) {
 		AuthorizationCode string `json:"authorization_code"`
 		secondFactorInput
 	}
-	if err := readJSON(r, &in); err != nil {
+	if err := readJSONLimit(r, &in, authBodyLimit); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid body")
 		return
 	}
 	ctx := r.Context()
 	ip := clientIP(r)
-	ipKey := "login-ip:" + ip
-	if a.limiter.blocked(ipKey, maxFailsPerIP) {
+	ipKey := "login-ip:" + rateAddr(ip)
+	// Reserved before anything is checked and given back unless the
+	// attempt fails (see handleLogin).
+	if !a.limiter.take(budget{ipKey, maxFailsPerIP}) {
 		writeErr(w, http.StatusTooManyRequests, "too many failed attempts, try again later")
 		return
 	}
+	failed := false
+	defer func() {
+		if !failed {
+			a.limiter.refund(ipKey)
+		}
+	}()
 	f := a.ssoFlowFor(r, in.State, "login")
 	if f == nil {
-		a.limiter.fail(ipKey)
+		failed = true
 		a.auditSystem(ctx, "", ip, "auth.sso_failed", "unknown or expired sign-in request")
 		writeErr(w, http.StatusBadRequest, "this sign-in request has expired; start again")
 		return
@@ -560,7 +587,7 @@ func (a *App) handleSSOFinish(w http.ResponseWriter, r *http.Request) {
 		id, err := a.ssoRedeem(ctx, f, in.AuthorizationCode)
 		if err != nil {
 			a.ssoEnd(w, r, in.State)
-			a.limiter.fail(ipKey)
+			failed = true
 			a.auditSystem(ctx, "", ip, "auth.sso_failed", p.name+": "+err.Error())
 			writeErr(w, http.StatusUnauthorized, "signing in with "+p.name+" failed; try again")
 			return
@@ -589,12 +616,6 @@ func (a *App) handleSSOFinish(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, "this account is blocked; contact the administrator")
 		return
 	}
-	acctKey := "login-email:" + acct.email
-	if a.limiter.blocked(acctKey, maxFailsPerAccount) {
-		a.auditAnon(ctx, acct.orgID, acct.email, ip, "auth.login_blocked", "too many failed attempts")
-		writeErr(w, http.StatusTooManyRequests, "too many failed attempts, try again later")
-		return
-	}
 	used, ok := a.secondFactor(w, r, acct, in.secondFactorInput, nil)
 	if !ok {
 		return
@@ -604,7 +625,6 @@ func (a *App) handleSSOFinish(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "session failed")
 		return
 	}
-	a.limiter.clear(acctKey)
 	_, _ = a.db.Exec(ctx, `UPDATE user_identities SET last_used_at = now(), email = $4
 		WHERE provider = $1 AND issuer = $2 AND subject = $3`, p.id, id.issuer, id.subject, id.email)
 	detail := "with " + p.name
@@ -752,6 +772,7 @@ func (a *App) handleSSOLinkFinish(w http.ResponseWriter, r *http.Request) {
 	if id.email != "" {
 		detail += " (" + id.email + ")"
 	}
+	a.endOtherSessions(r, u.ID)
 	a.audit(ctx, u, clientIP(r), "account.sso_add", detail)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "provider": p.id, "name": p.name, "email": id.email})
 }
@@ -780,6 +801,7 @@ func (a *App) handleSSOUnlink(w http.ResponseWriter, r *http.Request) {
 	if email != "" {
 		detail += " (" + email + ")"
 	}
+	a.endOtherSessions(r, u.ID)
 	a.audit(ctx, u, clientIP(r), "account.sso_remove", detail)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

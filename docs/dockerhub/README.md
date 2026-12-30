@@ -54,9 +54,13 @@ services:
       test: ["CMD-SHELL", "pg_isready -U driftband"]
       interval: 5s
       retries: 10
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 512
 
   driftband:
-    image: lukmorawski/driftband:0.4.0
+    image: lukmorawski/driftband:0.5.0
     restart: unless-stopped
     depends_on:
       db:
@@ -77,11 +81,15 @@ services:
       SSO_ENTRA_CLIENT_SECRET: ${SSO_ENTRA_CLIENT_SECRET:-}
       SSO_ENTRA_AUTHORITY: ${SSO_ENTRA_AUTHORITY:-}
       NOTIFY_PRIVATE_TARGETS: ${NOTIFY_PRIVATE_TARGETS:-no}
+      PROBE_PRIVATE_TARGETS: ${PROBE_PRIVATE_TARGETS:-}
       REGISTRATION_LIMIT: ${REGISTRATION_LIMIT:-10}
+      AUDIT_RETENTION_DAYS: ${AUDIT_RETENTION_DAYS:-400}
       TRACEROUTE: ${TRACEROUTE:-yes}
       TRACE_FIRST_HOP: ${TRACE_FIRST_HOP:-1}
     ports:
       - "${BIND_ADDRESS:-127.0.0.1}:8080:8080"
+    mem_limit: 2g
+    pids_limit: 2048
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
@@ -121,7 +129,9 @@ Releases follow [Semantic Versioning](https://semver.org). Platforms: `linux/amd
 | `SSO_GOOGLE_CLIENT_ID`, `SSO_GOOGLE_CLIENT_SECRET`, `SSO_GOOGLE_DOMAIN` | off | "Sign in with Google": the OAuth client of a Google Cloud project, optionally limited to one Workspace domain; needs `APP_URL` |
 | `SSO_ENTRA_TENANT_ID`, `SSO_ENTRA_CLIENT_ID`, `SSO_ENTRA_CLIENT_SECRET`, `SSO_ENTRA_AUTHORITY` | off | "Sign in with Microsoft" for one Microsoft Entra ID tenant; needs `APP_URL`. `SSO_ENTRA_AUTHORITY` is the sign-in endpoint of a national cloud |
 | `NOTIFY_PRIVATE_TARGETS` | `no` | `yes` lets notification channels reach private addresses, for example a mail relay or a Zabbix server on your network |
+| `PROBE_PRIVATE_TARGETS` | `yes` | `no` accepts and probes only hosts with public addresses, for an instance open to people you do not know |
 | `REGISTRATION_LIMIT` | `10` | New organizations one client address may create in 15 minutes; `0` turns the limit off |
+| `AUDIT_RETENTION_DAYS` | `400` | Days the audit log is kept, 30 or more; `0` keeps it for ever |
 | `TRACEROUTE`, `TRACE_FIRST_HOP` | `yes`, `1` | Route tracing (when an alert fires, or on request); `TRACE_FIRST_HOP` leaves the first hops, your own network, out of the traces |
 | `TEST_INSTANCE` | `no` | `yes` turns on limits meant for a public demo instance |
 
@@ -145,7 +155,7 @@ leaves a sign-in form and nothing else for visitors.
   default for containers, set explicitly above).
 - Works with a read-only root filesystem and `no-new-privileges`.
 - Every image ships with an SBOM and build provenance attestations
-  (`docker buildx imagetools inspect lukmorawski/driftband:0.4.0 --format '{{ json .SBOM }}'`).
+  (`docker buildx imagetools inspect lukmorawski/driftband:0.5.0 --format '{{ json .SBOM }}'`).
 - Releases from 0.3.1 on are signed with [cosign](https://docs.sigstore.dev/cosign/verifying/verify/)
   by the release workflow of the GitHub repository, without a long-lived
   key. To check that an image was built there from the tag it claims:
@@ -168,7 +178,7 @@ leaves a sign-in form and nothing else for visitors.
 the application is serving and its database answers, and `503` otherwise.
 It needs no session; point your load balancer and monitoring at it. The
 image's built-in `HEALTHCHECK` uses the same endpoint. `docker run --rm
-lukmorawski/driftband:0.4.0 --version` prints the version.
+lukmorawski/driftband:0.5.0 --version` prints the version.
 
 ## Responsible use
 

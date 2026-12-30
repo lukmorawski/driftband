@@ -208,7 +208,7 @@ async function orgsTab(body, ctx) {
 
   function showTempPassword(u, pw) {
     const box = h("input", { type: "text", value: pw, readonly: true, class: "mono" });
-    const m = modal("Temporary password", `Give this to ${u.email} over a secure channel. It is not stored anywhere and will not be shown again.`,
+    const m = modal("Temporary password", `Give this to ${u.email} over a secure channel. It is not stored anywhere and will not be shown again. It works for 24 hours, and the first thing it asks for is a new password.`,
       [box],
       [h("button.btn.ghost", { onclick: async () => { try { await navigator.clipboard.writeText(pw); toast("Copied", "ok"); } catch (e) { box.select(); } } }, "Copy"),
        h("button.btn.primary", { onclick: () => m.close() }, "Done")]);

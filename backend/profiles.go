@@ -38,7 +38,7 @@ func (a *App) handleListProfiles(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) handleCreateProfile(w http.ResponseWriter, r *http.Request) {
 	u := userFrom(r)
-	if u.Role == "member" {
+	if !canManage(u.Role) {
 		a.deny(w, r, "profile.create", "only owners and admins can change probe profiles")
 		return
 	}
@@ -47,8 +47,19 @@ func (a *App) handleCreateProfile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid body")
 		return
 	}
+	in.Name = cleanLabel(in.Name)
 	if err := validateProfile(in, a.strict(r.Context(), userFrom(r).OrgID)); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	// counted and added one at a time per organization, so that requests
+	// arriving together cannot each fit under the ceiling
+	leave, err := a.creates.enter(r.Context(), u.OrgID)
+	if err != nil {
+		return
+	}
+	defer leave()
+	if !a.underQuota(w, r, "probe_profiles", maxProfilesPerOrg, "probe profiles") {
 		return
 	}
 	ctx := r.Context()
@@ -81,7 +92,7 @@ func (a *App) handleCreateProfile(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) handleUpdateProfile(w http.ResponseWriter, r *http.Request) {
 	u := userFrom(r)
-	if u.Role == "member" {
+	if !canManage(u.Role) {
 		a.deny(w, r, "profile.update", "only owners and admins can change probe profiles")
 		return
 	}
@@ -95,6 +106,7 @@ func (a *App) handleUpdateProfile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid body")
 		return
 	}
+	in.Name = cleanLabel(in.Name)
 	if err := validateProfile(in, a.strict(r.Context(), userFrom(r).OrgID)); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -132,7 +144,7 @@ func (a *App) handleUpdateProfile(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) handleDeleteProfile(w http.ResponseWriter, r *http.Request) {
 	u := userFrom(r)
-	if u.Role == "member" {
+	if !canManage(u.Role) {
 		a.deny(w, r, "profile.delete", "only owners and admins can change probe profiles")
 		return
 	}

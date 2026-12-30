@@ -229,19 +229,21 @@ func (a *App) handleTotpEnable(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	codeKey := "totp-user:" + strconv.FormatInt(u.ID, 10)
-	if a.limiter.blocked(codeKey, maxFailsPerAccount) {
-		a.audit(ctx, u, clientIP(r), "denied.account.2fa_enable", "too many wrong codes")
+	if !a.limiter.take(budget{codeKey, maxFailsPerAccount}) {
+		if a.limiter.first(codeKey + " note") {
+			a.audit(ctx, u, clientIP(r), "denied.account.2fa_enable", "too many wrong codes")
+		}
 		writeErr(w, http.StatusTooManyRequests, "too many failed attempts, try again later")
 		return
 	}
 	plain, err := a.openTotp(u.ID, *secret)
 	if err != nil {
+		a.limiter.refund(codeKey)
 		writeErr(w, http.StatusBadRequest, "start setup again")
 		return
 	}
 	step, ok := verifyTotp(plain, in.Code, lastStep)
 	if !ok {
-		a.limiter.fail(codeKey)
 		a.deny(w, r, "account.2fa_enable", "invalid code, try again")
 		return
 	}
@@ -251,6 +253,7 @@ func (a *App) handleTotpEnable(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "update failed")
 		return
 	}
+	a.endOtherSessions(r, u.ID)
 	a.audit(ctx, u, clientIP(r), "account.2fa_enable", "")
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -275,6 +278,7 @@ func (a *App) handleTotpDisable(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "update failed")
 		return
 	}
+	a.endOtherSessions(r, u.ID)
 	a.audit(ctx, u, clientIP(r), "account.2fa_disable", "")
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

@@ -24,6 +24,43 @@ test.describe("platform admin @e2e", () => {
     await ctx.close();
   });
 
+  test("a password set by an administrator is temporary: the user sets their own first", async ({ page, browser }) => {
+    const victim = await signedIn(page, "temppw");
+    const ctx = await browser.newContext();
+    const admin = await ctx.newPage();
+    await loginViaApi(admin, SA);
+    const reset = await admin.request.post(`/api/admin/users/${victim.me.id}/reset-password`, { data: { reset_2fa: false } });
+    expect(reset.ok(), await reset.text()).toBeTruthy();
+    const temp = (await reset.json()).password;
+    await ctx.close();
+
+    // the reset signed the user out; the temporary password opens one page only
+    await page.goto("/");
+    await expect(page.locator(".auth-tabs")).toBeVisible();
+    await page.getByPlaceholder("you@example.com").fill(victim.email);
+    await page.getByPlaceholder("Password").fill(temp);
+    await page.locator(".auth-card button.primary", { hasText: "Sign in" }).click();
+    await expect(page.locator("#set-own-password")).toBeVisible();
+    await expect(page.locator(".nav-links")).toHaveCount(0);
+    await page.goto("/#/settings?tab=team");
+    await expect(page.locator("#set-own-password")).toBeVisible();
+    const refused = await page.request.get("/api/tree");
+    expect(refused.status()).toBe(403);
+    expect((await refused.json()).password_change_required).toBe(true);
+
+    const own = "Own-" + victim.password;
+    await page.getByPlaceholder("The password you signed in with").fill(temp);
+    await page.getByPlaceholder("At least 8 characters").fill("password123");
+    await page.getByPlaceholder("Repeat the new password").fill("password123");
+    await page.locator("#set-own-password").click();
+    await expect(page.locator(".auth-card .error-text")).toContainText("first anyone would guess");
+    await page.getByPlaceholder("At least 8 characters").fill(own);
+    await page.getByPlaceholder("Repeat the new password").fill(own);
+    await page.locator("#set-own-password").click();
+    await expect(page.locator(".nav-user")).toHaveText(victim.email);
+    expect((await page.request.get("/api/tree")).status()).toBe(200);
+  });
+
   test("organizations: users, blocking ends the session, limits", async ({ page, browser }) => {
     const victim = await signedIn(page, "victim");
     const ctx = await browser.newContext();

@@ -25,7 +25,8 @@ import (
 // Signing in with a second factor takes two requests. The token of the
 // widget can be used once, so the answer that asks for the second factor
 // carries a pass (issued only after the password was accepted, bound to the
-// account, valid for a few minutes) that the next request presents instead.
+// account, valid for a few minutes, good for one request) that the next
+// request presents instead; a wrong code is answered with a new one.
 type turnstile struct {
 	siteKey   string
 	secret    string
@@ -133,15 +134,20 @@ func (t *turnstile) issue(email string) string {
 	return p
 }
 
-// passValid reports whether pass was issued for email and has not expired.
-func (t *turnstile) passValid(pass, email string) bool {
+// usePass reports whether pass was issued for email and has not expired,
+// and takes it: a pass opens one request.
+func (t *turnstile) usePass(pass, email string) bool {
 	if pass == "" {
 		return false
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	v, ok := t.passes[pass]
-	return ok && v.email == email && !t.now().After(v.expires)
+	if !ok || v.email != email {
+		return false
+	}
+	delete(t.passes, pass)
+	return !t.now().After(v.expires)
 }
 
 // checkCaptcha lets a public request through when the check is off, when it
@@ -149,7 +155,7 @@ func (t *turnstile) passValid(pass, email string) bool {
 // writes the refusal and returns false. email is what the request claims
 // (for the audit log); it is not trusted for anything else.
 func (a *App) checkCaptcha(w http.ResponseWriter, r *http.Request, token, pass, email string) bool {
-	if a.captcha == nil || a.captcha.passValid(pass, email) {
+	if a.captcha == nil || a.captcha.usePass(pass, email) {
 		return true
 	}
 	token = strings.TrimSpace(token)
@@ -158,11 +164,20 @@ func (a *App) checkCaptcha(w http.ResponseWriter, r *http.Request, token, pass, 
 		return false
 	}
 	ip := clientIP(r)
+	// Answers that are not accepted have a budget per client network: past
+	// it nothing is asked of Cloudflare and nothing is written down.
+	failKey := "captcha-ip:" + rateAddr(ip)
+	if !a.limiter.take(budget{failKey, maxCaptchaFails}) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": "too many failed verifications, try again later", "captcha_failed": true})
+		return false
+	}
 	err := a.captcha.verify(r.Context(), token, ip)
 	switch {
 	case err == nil:
+		a.limiter.refund(failKey)
 		return true
 	case errors.Is(err, errCaptchaUnavailable):
+		a.limiter.refund(failKey)
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "the verification service could not be reached; try again in a moment", "captcha_failed": true})
 	default:
 		a.auditSystem(r.Context(), email, ip, "auth.captcha_failed", err.Error())

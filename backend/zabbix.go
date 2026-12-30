@@ -146,7 +146,7 @@ func (a *App) pushZabbix(ctx context.Context, c *channel, m alertMessage) error 
 	}
 	res, err := a.httpClient().Do(req)
 	if err != nil {
-		return errors.New(clean(err.Error()))
+		return httpError(err)
 	}
 	defer res.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(res.Body, 64<<10))

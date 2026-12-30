@@ -54,7 +54,7 @@ type alertRule struct {
 }
 
 func (rl *alertRule) validate() error {
-	rl.Name = strings.TrimSpace(rl.Name)
+	rl.Name = cleanLabel(rl.Name)
 	if rl.Name == "" || len(rl.Name) > 100 {
 		return errors.New("name is required (max 100 characters)")
 	}
@@ -171,7 +171,17 @@ func (a *App) handleCreateRule(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	err := a.db.QueryRow(ctx, `
+	// counted and added one at a time per organization, so that requests
+	// arriving together cannot each fit under the ceiling
+	leave, err := a.creates.enter(r.Context(), u.OrgID)
+	if err != nil {
+		return
+	}
+	defer leave()
+	if !a.underQuota(w, r, "alert_rules", maxRulesPerOrg, "alert rules") {
+		return
+	}
+	err = a.db.QueryRow(ctx, `
 		INSERT INTO alert_rules (org_id, name, enabled, node_id, metric, threshold, recover_threshold, for_minutes,
 		  recover_minutes, notify_recovery, repeat_minutes, flap_transitions, flap_window_minutes, channel_ids, trace_on_alert)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING id`,
@@ -376,7 +386,8 @@ type hostInfo struct {
 func (a *App) evaluateAlerts(ctx context.Context, now time.Time) error {
 	rows, err := a.db.Query(ctx, `
 		SELECT `+ruleCols+` FROM alert_rules r
-		WHERE enabled AND EXISTS (SELECT 1 FROM organizations o WHERE o.id = r.org_id AND NOT o.disabled)`)
+		WHERE enabled AND EXISTS (SELECT 1 FROM organizations o WHERE o.id = r.org_id AND NOT o.disabled)
+		ORDER BY r.org_id, r.id`)
 	if err != nil {
 		return err
 	}
@@ -392,21 +403,86 @@ func (a *App) evaluateAlerts(ctx context.Context, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	var wg sync.WaitGroup
+	// Organizations are evaluated side by side, a few at a time, and each
+	// gets a share of time per pass: the rules of one organization, however
+	// many and however slow, do not hold up the alerts of the others. What
+	// did not fit into the share comes first in the next pass.
+	var orgs []int64
+	byOrg := map[int64][]*alertRule{}
 	for _, rl := range rules {
-		if err := a.evaluateRule(ctx, rl, now, maint, &wg); err != nil {
+		if _, ok := byOrg[rl.orgID]; !ok {
+			orgs = append(orgs, rl.orgID)
+		}
+		byOrg[rl.orgID] = append(byOrg[rl.orgID], rl)
+	}
+	var wg, workers sync.WaitGroup
+	next := make(chan int64)
+	for i := 0; i < evalWorkers; i++ {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			for org := range next {
+				a.evaluateOrg(ctx, org, byOrg[org], now, maint, &wg)
+			}
+		}()
+	}
+	for _, org := range orgs {
+		next <- org
+	}
+	close(next)
+	workers.Wait()
+	wg.Wait()
+	return nil
+}
+
+const evalWorkers = 4
+
+// evalShare is the time the rules of one organization get in one pass.
+var evalShare = 10 * time.Second
+
+// evalResume is where the pass of each organization continues: the index
+// of the first rule the last pass did not reach.
+var evalResume = struct {
+	sync.Mutex
+	at map[int64]int
+}{at: map[int64]int{}}
+
+func (a *App) evaluateOrg(ctx context.Context, org int64, rules []*alertRule, now time.Time, maint map[int64]bool, wg *sync.WaitGroup) {
+	defer func() {
+		if p := recover(); p != nil {
+			log.Printf("alerts: organization %d: %v", org, p)
+		}
+	}()
+	evalResume.Lock()
+	start := evalResume.at[org] % len(rules)
+	evalResume.Unlock()
+	deadline := time.Now().Add(evalShare)
+	resume := 0
+	for i := range rules {
+		if i > 0 && time.Now().After(deadline) {
+			resume = (start + i) % len(rules)
+			log.Printf("alerts: organization %d: %d of %d rules evaluated in this pass, the rest follow in the next", org, i, len(rules))
+			break
+		}
+		rl := rules[(start+i)%len(rules)]
+		if err := a.evaluateRule(ctx, rl, now, maint, wg); err != nil {
 			log.Printf("alerts: rule %d: %v", rl.ID, err)
 		}
 	}
-	wg.Wait()
-	return nil
+	evalResume.Lock()
+	if resume == 0 {
+		delete(evalResume.at, org)
+	} else {
+		evalResume.at[org] = resume
+	}
+	evalResume.Unlock()
 }
 
 func (a *App) scopeHosts(ctx context.Context, rl *alertRule) ([]hostInfo, error) {
 	rows, err := a.db.Query(ctx, `
 		WITH RECURSIVE scope AS (
 			SELECT id FROM nodes WHERE org_id = $1 AND ($2::bigint IS NULL AND parent_id IS NULL OR id = $2)
-			UNION ALL SELECT n.id FROM nodes n JOIN scope s ON n.parent_id = s.id
+			UNION SELECT n.id FROM nodes n JOIN scope s ON n.parent_id = s.id -- UNION: ends on any data
 		)
 		SELECT n.id, n.name, COALESCE(n.host, ''), COALESCE(p.interval_s, dp.interval_s, 60)
 		FROM nodes n
@@ -599,8 +675,8 @@ func (a *App) evaluateRule(ctx context.Context, rl *alertRule, now time.Time, ma
 		}
 		if change == "resolved" {
 			// the incident is over, and so is its acknowledgement
-			_, _ = a.db.Exec(ctx, `UPDATE alert_state SET acked_at = NULL, acked_by = NULL, ack_note = NULL
-				WHERE rule_id = $1 AND host_id = $2 AND acked_at IS NOT NULL`, rl.ID, h.id)
+			_, _ = a.db.Exec(ctx, `UPDATE alert_state SET acked_at = NULL, acked_by = NULL, ack_note = NULL, ack_announced = false
+				WHERE rule_id = $1 AND host_id = $2 AND (acked_at IS NOT NULL OR ack_announced)`, rl.ID, h.id)
 		}
 		trace := rl.TraceOnAlert && a.tracer != nil && change != ""
 		if event == "" && change == "" {
@@ -632,7 +708,7 @@ func (a *App) evaluateRule(ctx context.Context, rl *alertRule, now time.Time, ma
 				dwg.Add(1)
 				go func(c *channel) {
 					defer dwg.Done()
-					err := a.deliverWithRetry(ctx, c, m)
+					err := a.send(ctx, c, m)
 					a.logDelivery(context.Background(), rl.orgID, rl.ID, h.id, c.ID, ev, m, err)
 				}(c)
 			}

@@ -18,6 +18,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 const (
@@ -44,14 +46,20 @@ type maintInput struct {
 }
 
 func (in *maintInput) validate() error {
-	in.Name = strings.TrimSpace(in.Name)
+	in.Name = cleanLabel(in.Name)
 	if in.Name == "" || len(in.Name) > 100 {
 		return errors.New("name is required (max 100 characters)")
 	}
+	// Compared as seconds, and within dates a calendar can show: a
+	// product with a duration would wrap around for far-away years.
+	const farthest = 4102444800 // 2100-01-01
 	if in.StartsAt <= 0 || in.EndsAt <= in.StartsAt {
 		return errors.New("the end must be after the start")
 	}
-	if time.Duration(in.EndsAt-in.StartsAt)*time.Second > maintMaxDuration {
+	if in.EndsAt > farthest {
+		return errors.New("the end must be before the year 2100")
+	}
+	if in.EndsAt-in.StartsAt > int64(maintMaxDuration/time.Second) {
 		return errors.New("a maintenance window can last 31 days at most")
 	}
 	return nil
@@ -127,6 +135,13 @@ func (a *App) handleCreateMaintenance(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "scope must be a folder or host of your organization")
 		return
 	}
+	// counted and added one at a time per organization, so that requests
+	// arriving together cannot each fit under the ceiling
+	leave, err := a.creates.enter(r.Context(), u.OrgID)
+	if err != nil {
+		return
+	}
+	defer leave()
 	var n int
 	_ = a.db.QueryRow(ctx, `SELECT count(*) FROM maintenance_windows WHERE org_id = $1`, u.OrgID).Scan(&n)
 	if n >= maintMaxPerOrg {
@@ -276,6 +291,7 @@ func (a *App) handleAckAlert(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "the note is one line of at most 300 characters")
 		return
 	}
+	in.Note = cleanLabel(in.Note)
 	rl, h, firing, err := a.alertRef(r)
 	if err != nil {
 		writeErr(w, http.StatusNotFound, err.Error())
@@ -286,14 +302,20 @@ func (a *App) handleAckAlert(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	ct, err := a.db.Exec(ctx, `UPDATE alert_state SET acked_at = now(), acked_by = $1, ack_note = NULLIF($2, '')
-		WHERE rule_id = $3 AND host_id = $4 AND acked_at IS NULL`, u.Email, in.Note, rl.ID, h.id)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "update failed")
-		return
-	}
-	if ct.RowsAffected() == 0 {
+	// announced: the channels were already told about an acknowledgement
+	// of this incident. They are told once, however often it is taken
+	// back and given again.
+	var announced bool
+	err = a.db.QueryRow(ctx, `
+		UPDATE alert_state s SET acked_at = now(), acked_by = $1, ack_note = NULLIF($2, ''), ack_announced = true
+		FROM (SELECT ack_announced FROM alert_state WHERE rule_id = $3 AND host_id = $4 FOR UPDATE) o
+		WHERE s.rule_id = $3 AND s.host_id = $4 AND s.acked_at IS NULL
+		RETURNING o.ack_announced`, u.Email, in.Note, rl.ID, h.id).Scan(&announced)
+	if errors.Is(err, pgx.ErrNoRows) {
 		writeErr(w, http.StatusConflict, "this alert is already acknowledged")
+		return
+	} else if err != nil {
+		writeErr(w, http.StatusInternalServerError, "update failed")
 		return
 	}
 	detail := h.name + ", rule " + rl.Name
@@ -315,13 +337,17 @@ func (a *App) handleAckAlert(w http.ResponseWriter, r *http.Request) {
 		m.Lines = append([]string{"Note: " + in.Note}, m.Lines...)
 	}
 	for _, id := range rl.ChannelIDs {
+		if announced {
+			break
+		}
 		c, err := a.loadChannel(ctx, rl.orgID, id)
 		if err != nil || !c.Enabled || c.Kind == "zabbix" {
 			continue
 		}
 		go func(c *channel) {
-			bg := context.Background()
-			derr := a.deliverWithRetry(bg, c, m)
+			bg, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer cancel()
+			derr := a.send(bg, c, m)
 			a.logDelivery(bg, rl.orgID, rl.ID, h.id, c.ID, "acknowledged", m, derr)
 		}(c)
 	}

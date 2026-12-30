@@ -143,7 +143,7 @@ func TestWebhookSSRFBlocked(t *testing.T) {
 	}
 	// The dial-time check also stops a URL that was stored while allowed.
 	before := len(e.sink.all())
-	err := e.app.postJSON(context.Background(), e.sink.URL+"/x", map[string]any{})
+	err := e.app.postJSON(context.Background(), e.sink.URL+"/x", map[string]any{}, false)
 	if err == nil || !strings.Contains(err.Error(), "private") {
 		t.Errorf("connection to a private address not refused at dial time: %v", err)
 	}
@@ -167,7 +167,8 @@ func TestMailServerPrivateTargets(t *testing.T) {
 	o := e.newOrg("smtpssrf")
 	save := func(host string) int {
 		return e.req(o.Owner, "POST", "/api/notify/channels", map[string]any{"name": "m", "kind": "email", "config": map[string]any{
-			"host": host, "port": 25, "security": "none", "from": "a@b.c", "to": []string{"a@b.c"}}}).Status
+			"host": host, "port": 587, "security": "starttls", "auth": "password", "username": "a@b.c", "from": "a@b.c", "to": []string{"a@b.c"}},
+			"secrets": map[string]any{"password": randomToken()}}).Status
 	}
 	for _, host := range []string{"127.0.0.1", "localhost", "10.0.0.5", "192.168.1.10", "169.254.169.254", "100.64.1.1", "0.0.0.0"} {
 		if s := save(host); s != 400 {
@@ -196,22 +197,48 @@ func TestMailServerPrivateTargets(t *testing.T) {
 		}
 	}()
 	port := ln.Addr().(*net.TCPAddr).Port
-	for _, sec := range []string{"none", "starttls", "tls"} {
-		c := &channel{Kind: "email", Config: channelConfig{Host: "127.0.0.1", Port: port, Security: sec, Auth: "none",
-			From: "a@example.com", To: []string{"b@example.com"}}}
-		err := e.app.deliver(context.Background(), c, alertMessage{Title: "t"})
-		if !errors.Is(err, errPrivateTarget) {
-			t.Errorf("%s: delivery to a private mail server: %v", sec, err)
-		}
+	if _, err := e.app.dialer(time.Second).DialContext(context.Background(), "tcp", fmt.Sprintf("127.0.0.1:%d", port)); !errors.Is(err, errPrivateTarget) {
+		t.Errorf("connection to a private address: %v", err)
 	}
-	// a closed port answers the same way as an open one
-	c := &channel{Kind: "email", Config: channelConfig{Host: "127.0.0.1", Port: 1, Security: "none", Auth: "none",
-		From: "a@example.com", To: []string{"b@example.com"}}}
-	if err := e.app.deliver(context.Background(), c, alertMessage{Title: "t"}); !errors.Is(err, errPrivateTarget) {
-		t.Errorf("closed private port: %v", err)
+	// a mail server on a private address answers the same way whether its
+	// port is open or closed
+	for _, sec := range []string{"starttls", "tls"} {
+		for _, p := range []int{465, 587} {
+			c := &channel{Kind: "email", Config: channelConfig{Host: "127.0.0.1", Port: p, Security: sec, Auth: "password", Username: "a@example.com",
+				From: "a@example.com", To: []string{"b@example.com"}}, Secrets: channelSecrets{Password: randomToken()}}
+			if err := e.app.deliver(context.Background(), c, alertMessage{Title: "t"}); !errors.Is(err, errPrivateTarget) {
+				t.Errorf("%s, port %d: delivery to a private mail server: %v", sec, p, err)
+			}
+		}
 	}
 	if n := hits.Load(); n != 0 {
 		t.Errorf("%d connections reached the private address", n)
+	}
+
+	// A mail server on the internet is signed in to, on a submission port.
+	for name, cfg := range map[string]map[string]any{
+		"no sign-in":        {"host": "192.0.2.25", "port": 587, "security": "starttls", "from": "a@b.c", "to": []string{"a@b.c"}},
+		"port 25":           {"host": "192.0.2.25", "port": 25, "security": "starttls", "auth": "password", "username": "a@b.c", "from": "a@b.c", "to": []string{"a@b.c"}},
+		"no sign-in, plain": {"host": "192.0.2.25", "port": 25, "security": "none", "from": "a@b.c", "to": []string{"a@b.c"}},
+	} {
+		r := e.req(o.Owner, "POST", "/api/notify/channels", map[string]any{"name": "m", "kind": "email", "config": cfg,
+			"secrets": map[string]any{"password": randomToken()}})
+		if r.Status != 400 || !strings.Contains(string(r.Body), "signed in") {
+			t.Errorf("%s: %d %s", name, r.Status, r.Body)
+		}
+	}
+	// ... also for a channel stored before the rule, when it delivers
+	old := &channel{Kind: "email", Config: channelConfig{Host: "192.0.2.25", Port: 25, Security: "none", Auth: "none",
+		From: "a@example.com", To: []string{"b@example.com"}}}
+	if err := e.app.deliver(context.Background(), old, alertMessage{Title: "t"}); !errors.Is(err, errMailNeedsAuth) {
+		t.Errorf("delivery without signing in: %v", err)
+	}
+	// With private targets allowed (a relay on the operator's network)
+	// nothing of this applies.
+	e.app.privateTargets = true
+	if r := e.req(o.Owner, "POST", "/api/notify/channels", map[string]any{"name": "relay", "kind": "email", "config": map[string]any{
+		"host": "192.0.2.25", "port": 25, "security": "none", "from": "a@b.c", "to": []string{"a@b.c"}}}); r.Status != 200 {
+		t.Errorf("relay without sign-in with private targets allowed: %d %s", r.Status, r.Body)
 	}
 
 	e.app.privateTargets = true

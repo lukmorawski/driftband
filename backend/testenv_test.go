@@ -192,7 +192,14 @@ func (e *env) req(a *actor, method, path string, body any, hdrs ...string) *resp
 		r.Header.Set("Content-Type", "application/json")
 	}
 	if a != nil && a.Token != "" {
-		r.AddCookie(&http.Cookie{Name: sessionCookie, Value: a.Token})
+		// like a browser: over TLS the session travels in the __Host- cookie
+		name := sessionCookie
+		for _, h := range hdrs {
+			if strings.EqualFold(strings.ReplaceAll(h, " ", ""), "X-Forwarded-Proto:https") {
+				name = sessionCookieTLS
+			}
+		}
+		r.AddCookie(&http.Cookie{Name: name, Value: a.Token})
 	}
 	if a != nil {
 		for _, c := range a.Extra {

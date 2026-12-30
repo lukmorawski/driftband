@@ -148,6 +148,31 @@ export async function renderAuth(mount, { onAuthed }) {
   draw();
 }
 
+// renderPasswordChange is all a session opens while its account still has
+// the temporary password a platform administrator set.
+export function renderPasswordChange(mount, { me, onDone, onSignOut }) {
+  clear(mount);
+  const err = h("p.error-text");
+  const cur = h("input", { type: "password", autocomplete: "current-password", placeholder: "The password you signed in with" });
+  const nw = h("input", { type: "password", autocomplete: "new-password", placeholder: "At least 8 characters" });
+  const nw2 = h("input", { type: "password", autocomplete: "new-password", placeholder: "Repeat the new password" });
+  const submit = async () => {
+    err.textContent = "";
+    if (nw.value !== nw2.value) { err.textContent = "New passwords do not match"; return; }
+    try { await api.changePassword({ current: cur.value, new: nw.value, confirm: nw2.value }); toast("Password set", "ok"); onDone(); }
+    catch (e) { err.textContent = e.message; }
+  };
+  mount.append(authShell(
+    h("p.sub", { style: "text-align:center" }, `${me.email}: the password you signed in with is temporary. Set your own to continue.`),
+    field("Temporary password", cur),
+    field("New password", nw),
+    field("Repeat new password", onEnter(nw2, submit)),
+    h("button.btn.primary", { id: "set-own-password", style: "width:100%", onclick: submit }, "Set password"),
+    err,
+    h("button.btn.ghost", { style: "width:100%;margin-top:8px", onclick: onSignOut }, "Sign out"),
+  ));
+}
+
 export async function renderAccept(mount, token, { onAuthed }) {
   clear(mount);
   const err = h("p.error-text");

@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -14,28 +15,63 @@ func (a *App) audit(ctx context.Context, u *currentUser, ip, action, detail stri
 	if u == nil {
 		return
 	}
+	ctx, cancel := auditContext(ctx)
+	defer cancel()
 	_, _ = a.db.Exec(ctx, `
 		INSERT INTO audit_log (org_id, user_id, user_email, action, detail, ip)
 		VALUES ($1,$2,$3,$4,$5,$6)`,
-		u.OrgID, u.ID, u.Email, action, detail, ip)
+		u.OrgID, u.ID, clip(u.Email, maxAuditEmail), action, clip(detail, maxAuditDetail), ip)
+}
+
+// What a row of the audit log holds at most. The values come from requests,
+// some of them from people who are not signed in.
+const (
+	maxAuditEmail  = 254
+	maxAuditDetail = 1000
+)
+
+// auditContext is the context an audit entry is written with: the request's
+// values, but not its end. The change the entry is about has been made; a
+// client that goes away right after it must not take the entry with it.
+func auditContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+}
+
+// clip cuts s to at most n bytes, on a character boundary.
+func clip(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	s = s[:n]
+	for i := 0; i < 3 && len(s) > 0; i++ {
+		if r, size := utf8.DecodeLastRuneInString(s); r != utf8.RuneError || size != 1 {
+			break
+		}
+		s = s[:len(s)-1]
+	}
+	return s + "..."
 }
 
 // auditAnon records an action where there is no authenticated user yet
 // (registration, invite acceptance).
 func (a *App) auditAnon(ctx context.Context, orgID int64, email, ip, action, detail string) {
+	ctx, cancel := auditContext(ctx)
+	defer cancel()
 	_, _ = a.db.Exec(ctx, `
 		INSERT INTO audit_log (org_id, user_email, action, detail, ip)
 		VALUES ($1,$2,$3,$4,$5)`,
-		orgID, email, action, detail, ip)
+		orgID, clip(email, maxAuditEmail), action, clip(detail, maxAuditDetail), ip)
 }
 
 // auditFor records an action by u that concerns another organization (a
 // platform administrator acting on a tenant): it lands in that org's log.
 func (a *App) auditFor(ctx context.Context, orgID int64, u *currentUser, ip, action, detail string) {
+	ctx, cancel := auditContext(ctx)
+	defer cancel()
 	_, _ = a.db.Exec(ctx, `
 		INSERT INTO audit_log (org_id, user_id, user_email, action, detail, ip)
 		VALUES ($1,$2,$3,$4,$5,$6)`,
-		orgID, u.ID, u.Email, action, detail, ip)
+		orgID, u.ID, clip(u.Email, maxAuditEmail), action, clip(detail, maxAuditDetail), ip)
 }
 
 // auditSystem records an event that belongs to no organization: background
@@ -46,20 +82,24 @@ func (a *App) auditSystem(ctx context.Context, email, ip, action, detail string)
 }
 
 func auditSystemDB(ctx context.Context, db *pgxpool.Pool, email, ip, action, detail string) {
+	ctx, cancel := auditContext(ctx)
+	defer cancel()
 	_, _ = db.Exec(ctx, `
 		INSERT INTO audit_log (org_id, user_email, action, detail, ip)
 		VALUES (NULL, NULLIF($1,''), $2, $3, NULLIF($4,''))`,
-		email, action, detail, ip)
+		clip(email, maxAuditEmail), action, clip(detail, maxAuditDetail), ip)
 }
 
 // auditSystemBy records an action by u that leaves no organization to file
 // it under (a platform administrator deleting one): it lands in the system
 // log, with the administrator's identity.
 func (a *App) auditSystemBy(ctx context.Context, u *currentUser, ip, action, detail string) {
+	ctx, cancel := auditContext(ctx)
+	defer cancel()
 	_, _ = a.db.Exec(ctx, `
 		INSERT INTO audit_log (org_id, user_id, user_email, action, detail, ip)
 		VALUES (NULL, $1, $2, $3, $4, $5)`,
-		u.ID, u.Email, action, detail, ip)
+		u.ID, clip(u.Email, maxAuditEmail), action, clip(detail, maxAuditDetail), ip)
 }
 
 // handleAuditList returns one page of the organization's audit log, newest
@@ -68,7 +108,7 @@ func (a *App) auditSystemBy(ctx context.Context, u *currentUser, ip, action, det
 // people who manage the organization.
 func (a *App) handleAuditList(w http.ResponseWriter, r *http.Request) {
 	u := userFrom(r)
-	if u.Role == "member" {
+	if !canManage(u.Role) {
 		a.deny(w, r, "audit.list", "only owners and admins can read the audit log")
 		return
 	}

@@ -86,7 +86,7 @@ function save(blob, filename) {
 
 // renderReport shows the report named by the address. Opened from the
 // dialog it is already there; opened from a link or reloaded, it is built
-// again.
+// again once the reader asks for it.
 export async function renderReport(mount, { params, navigate }) {
   clear(mount);
   const host = Number(params.get("host")), from = Number(params.get("from")), to = Number(params.get("to"));
@@ -110,12 +110,24 @@ export async function renderReport(mount, { params, navigate }) {
   }
 
   let data = null;
+  // The report created last stays at hand while the page is open, so that
+  // going back to it does not ask again.
   if (fresh && fresh.key === keyOf(host, from, to)) data = fresh.data;
-  fresh = null;
   if (!data) {
     if (!host || !from || !to || from >= to) { clear(page).append(h("p.error-text", "This address does not name a report.")); return; }
+    // Opened from a link or reloaded: the report is built when asked for,
+    // not by the address alone. Building one costs something and is noted
+    // in the audit log under the name of whoever is signed in.
+    await new Promise((resolve) => {
+      clear(page).append(
+        h("p.muted", "This address names a report. It is created when you ask for it."),
+        h("button.btn.primary", { id: "report-create", onclick: resolve }, "Create report"));
+    });
+    if (!page.isConnected) return;
+    clear(page).append(h("p.muted", "Creating the report..."));
     try { data = await api.hostReport(host, { from, to, tz: zone() }); }
     catch (e) { if (page.isConnected) clear(page).append(h("p.error-text", e.message)); return; }
+    fresh = { key: keyOf(host, from, to), data };
   }
   if (!page.isConnected) return; // the user has moved on
   clear(page).append(h("div.report", { html: data.html }));

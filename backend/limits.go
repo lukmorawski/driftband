@@ -13,7 +13,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/http"
 	"regexp"
 	"strings"
 )
@@ -69,10 +68,10 @@ func maxPacketFor(strict bool) int {
 // hostQuota returns the organization's host limit (0 = unlimited) and how
 // many hosts it has. An explicit organizations.host_limit wins; otherwise
 // the test instance default applies (unless the org is exempt).
-func (a *App) hostQuota(ctx context.Context, orgID int64) (limit, count int) {
+func (a *App) hostQuota(ctx context.Context, q querier, orgID int64) (limit, count int) {
 	var explicit *int
 	var exempt bool
-	_ = a.db.QueryRow(ctx, `
+	_ = q.QueryRow(ctx, `
 		SELECT o.host_limit, o.exempt_limits, (SELECT count(*) FROM nodes n WHERE n.org_id = o.id AND n.kind = 'host')
 		FROM organizations o WHERE o.id = $1`, orgID).Scan(&explicit, &exempt, &count)
 	return a.effectiveHostLimit(explicit, exempt), count
@@ -88,20 +87,23 @@ func (a *App) effectiveHostLimit(explicit *int, exempt bool) int {
 	return 0
 }
 
-// checkHostQuota writes a 403 when adding n hosts would exceed the limit.
-func (a *App) checkHostQuota(w http.ResponseWriter, r *http.Request, n int) bool {
-	u := userFrom(r)
-	limit, count := a.hostQuota(r.Context(), u.OrgID)
+// hostQuotaMsg says why adding n hosts would exceed the limit, or "" when
+// it would not. It is asked inside treeTx, where the count cannot change
+// before the hosts are added.
+func (a *App) hostQuotaMsg(ctx context.Context, q querier, orgID int64, n int) string {
+	limit, count := a.hostQuota(ctx, q, orgID)
 	if limit > 0 && count+n > limit {
-		msg := fmt.Sprintf("host limit reached: your organization can have %d hosts and has %d", limit, count)
 		if n > 1 {
-			msg = fmt.Sprintf("this adds %d hosts, but your organization can have %d and already has %d", n, limit, count)
+			return fmt.Sprintf("this adds %d hosts, but your organization can have %d and already has %d", n, limit, count)
 		}
-		a.deny(w, r, "host.limit", msg)
-		return false
+		return fmt.Sprintf("host limit reached: your organization can have %d hosts and has %d", limit, count)
 	}
-	return true
+	return ""
 }
+
+// canManage reports whether a role manages its organization. It names the
+// roles that do, so a role this code does not know manages nothing.
+func canManage(role string) bool { return role == "owner" || role == "admin" }
 
 // ----- host addresses -----
 
@@ -156,7 +158,7 @@ func validateProfile(p profile, strict bool) error {
 
 // instanceInfo is what /api/me reports so the UI can show the limits.
 func (a *App) instanceInfo(ctx context.Context, orgID int64) map[string]any {
-	limit, count := a.hostQuota(ctx, orgID)
+	limit, count := a.hostQuota(ctx, a.db, orgID)
 	strict := a.strict(ctx, orgID)
 	return map[string]any{
 		"test_instance": a.testMode,
@@ -166,5 +168,6 @@ func (a *App) instanceInfo(ctx context.Context, orgID int64) map[string]any {
 		"min_interval":  minIntervalFor(strict),
 		"max_packet":    maxPacketFor(strict),
 		"max_pings":     maxPingCount,
+		"public_only":   a.publicTargetsOnly(ctx, orgID),
 	}
 }

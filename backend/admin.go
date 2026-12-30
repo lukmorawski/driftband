@@ -8,6 +8,7 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"math"
 	"math/big"
 	"net/http"
@@ -164,26 +165,41 @@ func (a *App) handleAdminSetLimits(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "bad id")
 		return
 	}
+	// host_limit left out keeps the limit; null restores the default.
 	var in struct {
-		HostLimit *int  `json:"host_limit"`
-		Exempt    *bool `json:"exempt_limits"`
+		HostLimit json.RawMessage `json:"host_limit"`
+		Exempt    *bool           `json:"exempt_limits"`
 	}
-	if err := readJSON(r, &in); err != nil || (in.HostLimit != nil && (*in.HostLimit < 0 || *in.HostLimit > 100000)) {
+	bad := func() {
 		writeErr(w, http.StatusBadRequest, "host_limit must be 0 (unlimited) to 100000, or null for the default")
+	}
+	if err := readJSON(r, &in); err != nil {
+		bad()
 		return
+	}
+	setLimit := len(in.HostLimit) > 0
+	var limit *int
+	if setLimit && string(in.HostLimit) != "null" {
+		var n int
+		if json.Unmarshal(in.HostLimit, &n) != nil || n < 0 || n > 100000 {
+			bad()
+			return
+		}
+		limit = &n
 	}
 	ctx := r.Context()
 	var name string
 	var exempt bool
-	if err := a.db.QueryRow(ctx, `UPDATE organizations SET host_limit = $1, exempt_limits = COALESCE($3, exempt_limits)
-		WHERE id = $2 RETURNING name, exempt_limits`, in.HostLimit, id, in.Exempt).Scan(&name, &exempt); err != nil {
+	if err := a.db.QueryRow(ctx, `UPDATE organizations
+		SET host_limit = CASE WHEN $4 THEN $1 ELSE host_limit END, exempt_limits = COALESCE($3, exempt_limits)
+		WHERE id = $2 RETURNING name, exempt_limits, host_limit`, limit, id, in.Exempt, setLimit).Scan(&name, &exempt, &limit); err != nil {
 		writeErr(w, http.StatusNotFound, "organization not found")
 		return
 	}
 	detail := name + ": host limit = default"
-	if in.HostLimit != nil {
-		detail = name + ": host limit = " + strconv.Itoa(*in.HostLimit)
-		if *in.HostLimit == 0 {
+	if limit != nil {
+		detail = name + ": host limit = " + strconv.Itoa(*limit)
+		if *limit == 0 {
 			detail += " (unlimited)"
 		}
 	}
@@ -192,7 +208,7 @@ func (a *App) handleAdminSetLimits(w http.ResponseWriter, r *http.Request) {
 	}
 	a.auditFor(ctx, id, userFrom(r), clientIP(r), "admin.org_limits", detail)
 	a.pm.kick() // exemption changes the prober's clamping
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "effective_host_limit": a.effectiveHostLimit(in.HostLimit, exempt)})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "effective_host_limit": a.effectiveHostLimit(limit, exempt)})
 }
 
 // adminTarget loads a user an administrator wants to act on and enforces the
@@ -246,6 +262,10 @@ func (a *App) handleAdminBlockUser(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+// tempPasswordTTL is how long a password set by a platform administrator
+// signs in.
+const tempPasswordTTL = 24 * time.Hour
+
 // handleAdminResetPassword sets a random temporary password, returned once to
 // the administrator (never logged), and signs the user out everywhere.
 // Optionally turns off 2FA for users who lost their device.
@@ -262,17 +282,21 @@ func (a *App) handleAdminResetPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pw := randomPassword(20)
-	ph, err := hashPassword(pw)
+	ctx := r.Context()
+	ph, err := hashPassword(ctx, pw)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "hash failed")
+		writeBusy(w)
 		return
 	}
-	ctx := r.Context()
-	q := `UPDATE users SET password_hash = $1 WHERE id = $2`
+	// The password is temporary: it signs in for tempPasswordTTL, and the
+	// user must set their own before doing anything else.
+	q := `UPDATE users SET password_hash = $1, must_change_password = true, temp_password_expires = $3 WHERE id = $2`
 	if in.Reset2FA {
-		q = `UPDATE users SET password_hash = $1, totp_enabled = false, totp_secret = NULL, totp_last_step = 0 WHERE id = $2`
+		q = `UPDATE users SET password_hash = $1, must_change_password = true, temp_password_expires = $3,
+			totp_enabled = false, totp_secret = NULL, totp_last_step = 0 WHERE id = $2`
 	}
-	if _, err := a.db.Exec(ctx, q, ph, id); err != nil {
+	expires := time.Now().Add(tempPasswordTTL)
+	if _, err := a.db.Exec(ctx, q, ph, id, expires); err != nil {
 		writeErr(w, http.StatusInternalServerError, "update failed")
 		return
 	}
@@ -283,13 +307,13 @@ func (a *App) handleAdminResetPassword(w http.ResponseWriter, r *http.Request) {
 	// identity to it must not keep that way in.
 	_, _ = a.db.Exec(ctx, `DELETE FROM user_identities WHERE user_id = $1`, id)
 	_, _ = a.db.Exec(ctx, `DELETE FROM sessions WHERE user_id = $1`, id)
-	a.limiter.clear("login-email:"+email, "pw-user:"+strconv.FormatInt(id, 10))
+	a.limiter.clear("login-email:"+email, "login-2fa:"+email, "pw-user:"+strconv.FormatInt(id, 10))
 	detail := email
 	if in.Reset2FA {
 		detail += ", two-factor reset"
 	}
 	a.auditFor(ctx, orgID, userFrom(r), clientIP(r), "admin.user_password_reset", detail)
-	writeJSON(w, http.StatusOK, map[string]any{"password": pw})
+	writeJSON(w, http.StatusOK, map[string]any{"password": pw, "expires_at": expires.Unix()})
 }
 
 func (a *App) handleAdminDeleteUser(w http.ResponseWriter, r *http.Request) {
@@ -302,6 +326,7 @@ func (a *App) handleAdminDeleteUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
+	a.dropInvitesOf(ctx, id)
 	if _, err := a.db.Exec(ctx, `DELETE FROM users WHERE id = $1`, id); err != nil {
 		writeErr(w, http.StatusInternalServerError, "delete failed")
 		return
@@ -454,7 +479,8 @@ func (a *App) handleAdminDeleteOrg(w http.ResponseWriter, r *http.Request) {
 	// delete is one statement, all or nothing).
 	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Minute)
 	defer cancel()
-	ct, err := a.db.Exec(dctx, `DELETE FROM organizations WHERE id = $1`, id)
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(31 * time.Minute))
+	ct, err := longExec(dctx, a.db, `DELETE FROM organizations WHERE id = $1`, id)
 	if err != nil || ct.RowsAffected() == 0 {
 		writeErr(w, http.StatusInternalServerError, "delete failed")
 		return

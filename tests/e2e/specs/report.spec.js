@@ -101,9 +101,17 @@ test.describe("host report @e2e", () => {
     expect(fileErrors).toEqual([]);
     await file.close();
 
-    // the address names the report: a reload builds it again
+    // the address names the report: after a reload it is built again, once
+    // the reader asks for it (an address alone starts no work)
+    let built = 0;
+    page.on("request", (rq) => { if (rq.method() === "POST" && /\/api\/nodes\/\d+\/report$/.test(rq.url())) built++; });
     await page.reload();
+    await expect(page.locator("#report-create")).toBeVisible();
+    await expect(page.locator(".report-bar button", { hasText: "Print" })).toBeDisabled();
+    expect(built).toBe(0);
+    await page.locator("#report-create").click();
     await expect(page.locator(".report-page .report h1")).toHaveText(NAME);
+    expect(built).toBe(1);
     await expect(page.locator(".report-bar button", { hasText: "Print" })).toBeEnabled();
 
     // back to the dashboard, to the host the report was about
@@ -115,6 +123,7 @@ test.describe("host report @e2e", () => {
 
     // an address that names no report, or somebody else's host
     await page.goto("/#/report?host=999999999&from=1&to=2");
+    await page.locator("#report-create").click();
     await expect(page.locator(".report-page .error-text")).toHaveText(/host not found|period/);
     await expect(page.locator(".report-bar button", { hasText: "Print" })).toBeDisabled();
     await page.goto("/#/report?host=abc");

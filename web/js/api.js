@@ -57,6 +57,8 @@ export const api = {
   acceptInvite:  (b)       => req("POST", "/api/auth/accept-invite", b),
 
   changePassword:(b)       => req("POST", "/api/account/password", b),
+  // signs the account out everywhere but in this browser: { ended }
+  endOtherSessions: ()     => req("POST", "/api/account/sessions/end-others"),
   changeEmail:   (b)       => req("POST", "/api/account/email", b),
   changeName:    (b)       => req("POST", "/api/account/name", b),
   // interface preferences: { menu_style, menu_sort } (see views/hostmenu.js)

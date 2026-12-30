@@ -2,7 +2,7 @@
 // usage and the audit log.
 const crypto = require("node:crypto");
 const { test, expect } = require("@playwright/test");
-const { signedIn, field, confirm, settingsTab, uniq, loginViaUi, pngBuffer } = require("../helpers");
+const { signedIn, field, confirm, settingsTab, uniq, loginViaUi, loginViaApi, pngBuffer } = require("../helpers");
 
 const card = (page, title) => page.locator(".card").filter({ has: page.locator("h2", { hasText: new RegExp(`^${title}$`) }) });
 
@@ -17,6 +17,10 @@ test.describe("settings @e2e", () => {
     await page.locator(".modal button", { hasText: "Done" }).click();
     await expect(card(page, "Invite links").locator("tbody tr")).toHaveCount(1);
     await expect(card(page, "Invite links").locator("tbody .badge.ok")).toContainText("active");
+    // the list says who invited; the link was shown once and is not in it
+    await expect(card(page, "Invite links").locator("tbody tr td").first()).toHaveText(owner.email);
+    await expect(card(page, "Invite links").locator("button", { hasText: "Copy link" })).toHaveCount(0);
+    expect(await (await page.request.get("/api/invites")).text()).not.toContain(url.split("token=")[1]);
 
     // the invitee joins from another browser
     const ctx = await browser.newContext();
@@ -287,6 +291,23 @@ test.describe("settings @e2e", () => {
     await expect(card(page, "Audit log").locator("tbody tr")).toHaveCount(total);
   });
 
+  test("account: sign out everywhere else", async ({ page, browser }) => {
+    const acc = await signedIn(page, "sessions");
+    const ctx = await browser.newContext();
+    const other = await ctx.newPage();
+    await loginViaApi(other, acc);
+    await other.goto("/#/dashboard");
+    await expect(other.locator(".nav-user")).toHaveText(acc.email);
+    await page.goto("/#/settings?tab=account");
+    await page.locator("#end-other-sessions").click();
+    await expect(page.locator(".toast.ok", { hasText: "Signed out of 1 other session" }).last()).toBeVisible();
+    await other.reload();
+    await expect(other.locator(".auth-tabs")).toBeVisible();
+    await page.reload();
+    await expect(page.locator(".nav-user")).toHaveText(acc.email);
+    await ctx.close();
+  });
+
   test("a member only reads: no management buttons, API refuses changes", async ({ page, browser }) => {
     await signedIn(page, "roles");
     const inv = await (await page.request.post("/api/invites", { data: { role: "member" } })).json();
@@ -296,6 +317,14 @@ test.describe("settings @e2e", () => {
     const join = await m.request.post("/api/auth/accept-invite", { data: { token: inv.token, email: member.email, password: member.password } });
     expect(join.ok()).toBeTruthy();
     const profiles = await (await page.request.get("/api/profiles")).json();
+    const folder = await (await page.request.post("/api/nodes", { data: { kind: "folder", name: "Kept" } })).json();
+    // deleting takes the measurements along: a member has no button for it
+    await m.goto("/#/dashboard");
+    await expect(m.locator(".nav-user")).toHaveText(member.email);
+    const kept = m.locator(".tree-row", { hasText: "Kept" }).first();
+    await expect(kept.locator('.trow-actions button[title="Edit"]')).toHaveCount(1);
+    await expect(kept.locator('.trow-actions button[title="Delete"]')).toHaveCount(0);
+    expect((await m.request.delete(`/api/nodes/${folder.id}`)).status()).toBe(403);
     await m.goto("/#/settings?tab=profiles");
     await expect(m.locator(".nav-user")).toHaveText(member.email);
     await expect(card(m, "Probe profiles").locator("button", { hasText: "New profile" })).toHaveCount(0);

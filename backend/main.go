@@ -10,7 +10,10 @@ package main
 import (
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -18,6 +21,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -72,6 +76,9 @@ func main() {
 	if app.privateTargets {
 		log.Print("NOTIFY_PRIVATE_TARGETS: notification channels may reach private addresses")
 	}
+	if !app.probePrivate {
+		log.Print("PROBE_PRIVATE_TARGETS: hosts must have public addresses")
+	}
 	if app.tracer == nil {
 		log.Print("route tracing is off (TRACEROUTE=no, or traceroute is not installed)")
 	} else if app.tracer.firstHop > 1 {
@@ -96,6 +103,12 @@ func main() {
 		Addr:              listen,
 		Handler:           app.routes(webDir, landingDir),
 		ReadHeaderTimeout: 10 * time.Second,
+		// A request must arrive, and its answer be taken, in bounded time:
+		// connections that send or read nothing do not stay for ever.
+		ReadTimeout:    30 * time.Second,
+		WriteTimeout:   3 * time.Minute,
+		IdleTimeout:    2 * time.Minute,
+		MaxHeaderBytes: 64 << 10,
 	}
 	go func() {
 		<-ctx.Done()
@@ -134,6 +147,7 @@ func (a *App) apiRoutes() []apiRoute {
 		{"POST /api/auth/logout", false, a.handleLogout, false},
 		{"GET /api/me", false, a.handleMe, false},
 		{"POST /api/account/password", false, a.handleChangePassword, false},
+		{"POST /api/account/sessions/end-others", false, a.handleEndOtherSessions, false},
 		{"POST /api/account/email", false, a.handleChangeEmail, false},
 		{"POST /api/account/name", false, a.handleUpdateName, false},
 		{"POST /api/account/prefs", false, a.handleSetPrefs, false},
@@ -233,7 +247,7 @@ func (a *App) routes(webDir, landingDir string) http.Handler {
 
 	// --- static SPA ---
 	mux.HandleFunc("/", spaHandler(webDir))
-	return a.withClientIP(a.securityHeaders(logRequests(mux)))
+	return a.withClientIP(a.securityHeaders(logRequests(a.apiGuard(mux))))
 }
 
 // landingHandler serves the static website. Directories are served only
@@ -348,21 +362,67 @@ func spaHandler(dir string) http.HandlerFunc {
 		// (scripts/web-version.sh): such URLs change with the content, so they
 		// are cached for a year. Everything else (the page itself, unstamped
 		// files during development) is cached for a minute.
-		// The stamp counts only on a file that exists: the page served in
-		// place of an unknown path must not be kept for a year.
+		// The stamp counts only on a file that exists, and only when it is
+		// that file's hash: the page served in place of an unknown path, or
+		// a file under a made-up stamp, must not be kept for a year by
+		// whatever cache stands in front.
 		w.Header().Set("Cache-Control", "public, max-age=60")
 		if r.URL.Path != "/" {
 			p := filepath.Join(dir, filepath.Clean(r.URL.Path))
 			if st, err := os.Stat(p); err == nil && !st.IsDir() {
-				if r.URL.Query().Get("v") != "" && p != index {
+				if v := r.URL.Query().Get("v"); v != "" && p != index && v == stamps.of(p, st) {
 					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 				}
 				fs.ServeHTTP(w, r)
 				return
 			}
 		}
+		// /.well-known/ holds files other programs look for (security.txt
+		// and the like): one that is not there is missing, not the page.
+		if strings.HasPrefix(r.URL.Path, "/.well-known/") {
+			http.Error(w, "404 page not found", http.StatusNotFound)
+			return
+		}
 		http.ServeFile(w, r, index)
 	}
+}
+
+// stamps remembers the content stamp of the application's files: the first
+// ten hex digits of a file's SHA-256, as scripts/web-version.sh writes them
+// into the references of the image.
+var stamps = &stampCache{m: map[string]stampEntry{}}
+
+type stampCache struct {
+	mu sync.Mutex
+	m  map[string]stampEntry
+}
+
+type stampEntry struct {
+	mod   time.Time
+	size  int64
+	stamp string
+}
+
+func (c *stampCache) of(p string, st os.FileInfo) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if e, ok := c.m[p]; ok && e.mod.Equal(st.ModTime()) && e.size == st.Size() {
+		return e.stamp
+	}
+	f, err := os.Open(p) // #nosec G304 -- p is a file under the web directory that exists (checked by the caller)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return ""
+	}
+	e := stampEntry{mod: st.ModTime(), size: st.Size(), stamp: hex.EncodeToString(h.Sum(nil))[:10]}
+	if len(c.m) < 4096 {
+		c.m[p] = e
+	}
+	return e.stamp
 }
 
 func logRequests(h http.Handler) http.Handler {
@@ -371,8 +431,24 @@ func logRequests(h http.Handler) http.Handler {
 		// the query string is left out, it is where a value not meant for a
 		// log would be
 		if strings.HasPrefix(r.URL.Path, "/api") && r.URL.Path != "/api/health" {
-			log.Printf("%s %s", r.Method, r.URL.Path)
+			log.Printf("%s %s", r.Method, logSafe(r.URL.Path))
 		}
 		h.ServeHTTP(w, r)
 	})
+}
+
+// logSafe makes a value from a request fit for one line of the log: control
+// characters (a line break above all) are replaced, and it is cut to a
+// sensible length.
+func logSafe(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f || r == 0x85 || r == 0x2028 || r == 0x2029 {
+			return '?'
+		}
+		return r
+	}, s)
+	if len(s) > 300 {
+		s = s[:300] + "..."
+	}
+	return s
 }

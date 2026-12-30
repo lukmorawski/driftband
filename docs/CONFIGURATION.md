@@ -29,10 +29,14 @@ web interface.
 | `SSO_ENTRA_TENANT_ID`, `SSO_ENTRA_CLIENT_ID`, `SSO_ENTRA_CLIENT_SECRET` | no | none | Turn on "Sign in with Microsoft" for one Microsoft Entra ID tenant: its directory (tenant) ID and the client ID and secret of an app registration. |
 | `SSO_ENTRA_AUTHORITY` | no | `https://login.microsoftonline.com` | Sign-in endpoint of a national cloud, for example `https://login.microsoftonline.us`. |
 | `NOTIFY_PRIVATE_TARGETS` | no | `no` | `yes` lets notification channels reach private addresses, for example a mail relay or a Zabbix server on your network. See [Notifications to internal systems](#notifications-to-internal-systems). |
+| `PROBE_PRIVATE_TARGETS` | no | `yes`, with `TEST_INSTANCE=yes`: `no` | `no` accepts and probes only hosts with public addresses. See [Instances open to others](#instances-open-to-others). |
 | `REGISTRATION_LIMIT` | no | `10` | New organizations one client address may create in 15 minutes; `0` turns the limit off. See [Accounts and registration](#accounts-and-registration). |
+| `AUDIT_RETENTION_DAYS` | no | `400` | Days the audit log is kept, 30 or more; `0` keeps it for ever. See [Data and retention](#data-and-retention). |
+| `APP_MEMORY_LIMIT`, `APP_PIDS_LIMIT` | no | `2g`, `2048` | Ceilings of the application container. See [Resource limits](#resource-limits). |
+| `DB_PIDS_LIMIT` | no | `512` | Ceiling of processes in the database container. |
 | `TRACEROUTE` | no | `yes` | `no` turns route tracing off. See [Route tracing](#route-tracing). |
 | `TRACE_FIRST_HOP` | no | `1` | The hop route traces start at. A higher number leaves the first hops, which are your own network, out of what the organizations of the instance see. |
-| `TEST_INSTANCE` | no | `no` | `yes` turns on limits meant for a public demo: 10 hosts per organization, probe interval of at least 60 s, packets of at most 56 bytes. |
+| `TEST_INSTANCE` | no | `no` | `yes` turns on limits meant for a public demo: 10 hosts per organization, probe interval of at least 60 s, packets of at most 56 bytes, hosts with public addresses only, 200 notifications per organization in 15 minutes. |
 
 ### `SECRET_KEY`
 
@@ -205,6 +209,36 @@ group (Docker's default; the compose file sets it explicitly) so that fping
 can send ICMP without privileges. It needs no Linux capabilities and works
 with a read-only root filesystem.
 
+### Resource limits
+
+The compose file gives the application container a ceiling of memory
+(`APP_MEMORY_LIMIT`, 2 GB) and of processes and threads (`APP_PIDS_LIMIT`,
+2048), so that nothing running in it can take the whole machine: past the
+memory ceiling the container is restarted, past the other no new process
+starts, and the database and everything else on the host carry on. An instance uses a small part of either. Raise them
+when you monitor several thousand hosts with short intervals: every probe
+cycle is a short-lived process.
+
+The application limits its own database sessions: a statement ends after
+5 minutes (maintenance, such as the daily clean-up, after 2 hours) and a
+wait for a lock after 30 seconds. Nothing needs to be set in PostgreSQL
+for this. Temporary files stop at 2 GB when the role in `DATABASE_URL` is
+a superuser, which is the only kind of role that may set that limit; with
+another role, set `temp_file_limit` for it in PostgreSQL.
+
+### The database role
+
+The application signs in to PostgreSQL with the role from `DATABASE_URL`
+and uses it to create and update its tables. When that role is a
+superuser, as the one the official image creates is, the application then
+runs its statements as a role of its own, `driftband_app`, which can read
+and write the tables and nothing else: no access to the files and programs
+of the database server. It creates that role itself at start-up. This is a
+precaution, not a wall: the session could return to the role it signed in
+with. With a role that is not a superuser (a managed PostgreSQL, for
+example) the application works as that role and nothing is created; that
+is the stronger separation.
+
 ## Reverse proxy and HTTPS
 
 **The recommended and supported setup is Driftband behind a reverse proxy
@@ -361,6 +395,25 @@ accounts and invitations work as before. On a private instance this is the
 sensible state once your own organization exists: create it, make yourself
 platform administrator (below), and close the instance.
 
+Passwords have 8 to 200 characters, and the ones every guessing list
+starts with ("password", "12345678", the account's own address) are
+refused. Signing in is limited in a window of 15 minutes: ten wrong
+passwords for an account from one client network (an IPv4 address, or an
+IPv6 /64), 100 for an account from everywhere, 50 from one client network
+for all accounts, and ten wrong second-factor codes for an account.
+Attempts are counted before they are checked, so that many sent at once
+count like attempts sent one after another. The limits are kept in memory
+and start again when the application restarts.
+
+A browser keeps the session in a cookie. Over HTTPS it is named
+`__Host-dband_session`, which a browser accepts only from the application's
+own host; when you upgrade from a release before 0.5.0, everybody signs
+in once more. Requests that change something are accepted only from the
+application's own pages (`Sec-Fetch-Site`, or `Origin` where a browser
+does not send it); scripts and other clients send neither header and are
+let through. Every such request with a body must be sent as
+`Content-Type: application/json`, also by a script.
+
 While the form is open, one client address can create at most ten
 organizations in 15 minutes (`REGISTRATION_LIMIT`; `0` turns the limit
 off). An attempt with an email that already has an account counts as well,
@@ -425,10 +478,20 @@ organization can add channels, so on an instance shared by several
 organizations this keeps them from reaching services on your internal
 network.
 
+A mail server on the internet is signed in to: an email channel for one
+needs a user name with a password or OAuth 2.0, on port 465 or 587. Mail
+handed to a public server without signing in is how a monitoring system
+turns into a source of unwanted mail, sent from your address.
+
 On an instance where you trust everyone who administers an organization,
 `NOTIFY_PRIVATE_TARGETS=yes` allows private addresses, for example a mail
-relay or a Zabbix server on your own network. HTTPS stays required for
-the addresses that use it.
+relay or a Zabbix server on your own network, and with it a relay that
+takes mail without signing in, on any port. HTTPS stays required for the
+addresses that use it.
+
+When the server of a channel changes (the mail server or its port, the
+Zabbix address, a token URL), the stored password or token has to be
+entered again: it was given for the old server.
 
 An email channel whose mail server has a private address needs this
 setting too. Without it such a channel is not saved, and one saved before
@@ -473,11 +536,35 @@ to the first hop that is not yours (look at a trace to find it): traces
 then start there, and the hops before it are neither probed nor shown.
 `TRACEROUTE=no` turns tracing off for the whole instance.
 
+## Instances open to others
+
+An instance where people you do not know can create organizations needs a
+few settings an instance for your own team does not:
+
+- `PROBE_PRIVATE_TARGETS=no`: hosts must have public addresses. A name is
+  looked up when a host is saved and before every probe, and the probe
+  goes to the address that was checked. Without this, anybody with an
+  account could add addresses of your network (or of the containers next
+  to the application) and read from the charts and traces what answers
+  there. `TEST_INSTANCE=yes` implies it.
+- `NOTIFY_PRIVATE_TARGETS=no` (the default): the same for notification
+  channels.
+- `TRACE_FIRST_HOP`: leave the hops of your own network out of traces.
+- [Turnstile](#turnstile) on the public forms, and `REGISTRATION_LIMIT`.
+
+Every organization has ceilings that are far above what a team uses and
+exist because each of these is stored and evaluated on its behalf: 500
+alert rules, 100 notification channels, 100 probe profiles, 2000 folders
+and 50 pending invitations.
+
 ## Data and retention
 
 Each organization keeps 1, 2 or 3 years of measurements (Settings, Data retention);
 older data is deleted daily. One host probed once a minute needs roughly
 190 MB per year. The Usage view shows the current size and a forecast.
+
+The audit log is kept for 400 days (`AUDIT_RETENTION_DAYS`, 30 or more;
+`0` keeps it for ever) and cleaned daily as well.
 
 ## Backups
 
@@ -491,8 +578,11 @@ docker compose exec -T db pg_dump -U driftband -d driftband -Fc > driftband.dump
 Restore into an empty database of the same PostgreSQL version:
 
 ```bash
-docker compose exec -T db pg_restore -U driftband -d driftband < driftband.dump
+docker compose exec -T db pg_restore -U driftband -d driftband --no-acl < driftband.dump
 ```
+
+`--no-acl` leaves the access rights out of the restore: the application
+grants them again when it starts.
 
 Keep `.env` with the dump: without the same `SECRET_KEY` the restored
 channels and second factors cannot be read.

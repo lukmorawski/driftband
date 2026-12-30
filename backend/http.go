@@ -10,6 +10,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -23,6 +24,8 @@ type App struct {
 	db      *pgxpool.Pool
 	pm      *proberMgr
 	limiter *rateLimiter
+	scans   *orgGate     // chart series read at the same time, per organization
+	creates *orgGate     // objects with a ceiling are counted and added one at a time per organization
 	trusted []*net.IPNet // proxies whose X-Forwarded-* headers are believed
 
 	// notifications
@@ -34,6 +37,9 @@ type App struct {
 	retryDelay          time.Duration // base delay between delivery retries
 
 	testMode bool // TEST_INSTANCE: public test-instance limits (see limits.go)
+	// PROBE_PRIVATE_TARGETS: hosts may have private addresses (targets.go);
+	// on unless this is a test instance.
+	probePrivate bool
 
 	// REGISTRATION_LIMIT: new organizations per client address in one
 	// rate-limit window; 0 = no limit.
@@ -50,7 +56,11 @@ func newApp(db *pgxpool.Pool, pm *proberMgr) *App {
 		log.Fatalf("secrets: %v", err)
 	}
 	appURL := strings.TrimRight(os.Getenv("APP_URL"), "/")
-	return &App{db: db, pm: pm, limiter: newRateLimiter(), trusted: parseTrustedProxies(os.Getenv("TRUSTED_PROXIES")),
+	probePrivate := probePrivateFromEnv(parseBoolEnv(os.Getenv("TEST_INSTANCE")))
+	if pm != nil {
+		pm.probePrivate = probePrivate
+	}
+	return &App{probePrivate: probePrivate, db: db, pm: pm, limiter: newRateLimiter(), scans: newOrgGate(3), creates: newOrgGate(1), trusted: parseTrustedProxies(os.Getenv("TRUSTED_PROXIES")),
 		sealer: s, appURL: appURL, telegramAPI: "https://api.telegram.org",
 		retryDelay: 5 * time.Second, testMode: parseBoolEnv(os.Getenv("TEST_INSTANCE")),
 		captcha: turnstileFromEnv(), sso: ssoFromEnv(appURL),
@@ -140,13 +150,94 @@ type currentUser struct {
 	Email      string
 	Role       string
 	Superadmin bool
+	// MustChangePassword: signed in with a temporary password; only the
+	// routes that lead to a new one are open (passwordChangeRoutes).
+	MustChangePassword bool
+}
+
+// passwordChangeRoutes is what a session may do while its user still has
+// the temporary password a platform administrator set.
+var passwordChangeRoutes = map[string]bool{
+	"GET /api/me": true, "POST /api/auth/logout": true, "POST /api/account/password": true,
 }
 
 type ctxKey int
 
 const userKey ctxKey = 1
 
-const sessionCookie = "dband_session"
+// The session cookie. Over TLS it carries the __Host- prefix: browsers then
+// accept it only from this very host, with Secure and Path=/, so a sibling
+// host of the same site cannot plant one. Over plain HTTP (a private network
+// without TLS) the prefix is not available.
+const (
+	sessionCookie    = "dband_session"
+	sessionCookieTLS = "__Host-dband_session"
+)
+
+// sessionToken returns the session token the request carries, or "".
+func (a *App) sessionToken(r *http.Request) string {
+	name := sessionCookie
+	if a.isHTTPS(r) {
+		name = sessionCookieTLS
+	}
+	if c, err := r.Cookie(name); err == nil {
+		return c.Value
+	}
+	return ""
+}
+
+// apiGuard refuses requests to the API that a page of another origin made
+// a browser send. A request that changes something must come from this
+// origin (Sec-Fetch-Site, or Origin where a browser does not send it) and
+// carry JSON: the content types a plain HTML form can send are not accepted.
+// Clients that are not browsers send none of these headers and pass.
+func (a *App) apiGuard(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.URL.Path, "/api/") || r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions {
+			h.ServeHTTP(w, r)
+			return
+		}
+		if site := r.Header.Get("Sec-Fetch-Site"); site != "" {
+			if site != "same-origin" && site != "none" {
+				writeErr(w, http.StatusForbidden, "requests from other sites are not accepted")
+				return
+			}
+		} else if origin := r.Header.Get("Origin"); origin != "" && !a.ownOrigin(origin, r) {
+			writeErr(w, http.StatusForbidden, "requests from other sites are not accepted")
+			return
+		}
+		if ct := r.Header.Get("Content-Type"); ct != "" {
+			if mt, _, _ := strings.Cut(ct, ";"); !strings.EqualFold(strings.TrimSpace(mt), "application/json") {
+				writeErr(w, http.StatusUnsupportedMediaType, "the request body must be application/json")
+				return
+			}
+		} else if r.ContentLength != 0 {
+			writeErr(w, http.StatusUnsupportedMediaType, "the request body must be application/json")
+			return
+		}
+		h.ServeHTTP(w, r)
+	})
+}
+
+// ownOrigin reports whether an Origin header names this application: the
+// host the request was sent to, the one a trusted proxy says it received,
+// or APP_URL.
+func (a *App) ownOrigin(origin string, r *http.Request) bool {
+	o, err := url.Parse(origin)
+	if err != nil || o.Host == "" {
+		return false
+	}
+	if strings.EqualFold(o.Host, r.Host) {
+		return true
+	}
+	if a.fromTrustedProxy(r) && strings.EqualFold(o.Host, r.Header.Get("X-Forwarded-Host")) {
+		return true
+	}
+	if app, err := url.Parse(a.appURL); err == nil && app.Host != "" {
+		return strings.EqualFold(o.Host, app.Host) && o.Scheme == app.Scheme
+	}
+	return false
+}
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json")
@@ -255,7 +346,14 @@ func (a *App) forwardedClient(lines []string) string {
 	}
 	client := ""
 	for i := len(hops) - 1; i >= 0; i-- {
-		ip := net.ParseIP(strings.TrimSpace(hops[i]))
+		hop := strings.TrimSpace(hops[i])
+		ip := net.ParseIP(hop)
+		if ip == nil {
+			// Some proxies write the port as well: 192.0.2.1:4711, [2001:db8::1]:4711.
+			if h, _, err := net.SplitHostPort(hop); err == nil {
+				ip = net.ParseIP(h)
+			}
+		}
 		if ip == nil {
 			break
 		}
@@ -273,15 +371,15 @@ func (a *App) forwardedClient(lines []string) string {
 // it keeps 'unsafe-inline' for styles only.
 const (
 	cspApp = "default-src 'self'; script-src 'self'; style-src 'self'; " +
-		"img-src 'self' data:; connect-src 'self'; font-src 'self' data:; object-src 'none'; base-uri 'self'; " +
+		"img-src 'self' data:; connect-src 'self'; font-src 'self' data:; object-src 'none'; base-uri 'none'; " +
 		"form-action 'self'; frame-ancestors 'none'"
 	// With Turnstile on, its script and its frame (and nothing else) may
 	// come from Cloudflare.
 	cspAppTurnstile = "default-src 'self'; script-src 'self' " + turnstileOrigin + "; style-src 'self'; " +
 		"img-src 'self' data:; connect-src 'self'; font-src 'self' data:; frame-src " + turnstileOrigin + "; " +
-		"object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+		"object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 	cspSite = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
-		"img-src 'self' data:; connect-src 'self'; font-src 'self' data:; object-src 'none'; base-uri 'self'; " +
+		"img-src 'self' data:; connect-src 'self'; font-src 'self' data:; object-src 'none'; base-uri 'none'; " +
 		"form-action 'self'; frame-ancestors 'none'"
 )
 
@@ -325,24 +423,29 @@ func userFrom(r *http.Request) *currentUser {
 // authed wraps a handler so only requests with a valid session reach it.
 func (a *App) authed(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		c, err := r.Cookie(sessionCookie)
-		if err != nil || c.Value == "" {
+		token := a.sessionToken(r)
+		if token == "" {
 			writeErr(w, http.StatusUnauthorized, "not authenticated")
 			return
 		}
 		var u currentUser
 		// Blocked users and users of blocked organizations have no valid
 		// session (blocking also deletes their sessions; this is the backstop).
-		err = a.db.QueryRow(r.Context(), `
-			SELECT u.id, u.org_id, u.email, u.role, u.is_superadmin
+		err := a.db.QueryRow(r.Context(), `
+			SELECT u.id, u.org_id, u.email, u.role, u.is_superadmin, u.must_change_password
 			FROM sessions s
 			JOIN users u ON u.id = s.user_id
 			JOIN organizations o ON o.id = u.org_id
-			WHERE s.token = $1 AND s.expires_at > now() AND NOT u.disabled AND NOT o.disabled`, sessionKey(c.Value)).
-			Scan(&u.ID, &u.OrgID, &u.Email, &u.Role, &u.Superadmin)
+			WHERE s.token = $1 AND s.expires_at > now() AND NOT u.disabled AND NOT o.disabled`, sessionKey(token)).
+			Scan(&u.ID, &u.OrgID, &u.Email, &u.Role, &u.Superadmin, &u.MustChangePassword)
 		if err != nil {
 			clearSessionCookie(w, a.isHTTPS(r))
 			writeErr(w, http.StatusUnauthorized, "session expired")
+			return
+		}
+		if u.MustChangePassword && !passwordChangeRoutes[r.Method+" "+r.URL.Path] {
+			writeJSON(w, http.StatusForbidden, map[string]any{"password_change_required": true,
+				"error": "set your own password first: the one you signed in with is temporary"})
 			return
 		}
 		ctx := context.WithValue(r.Context(), userKey, &u)
@@ -351,8 +454,12 @@ func (a *App) authed(h http.HandlerFunc) http.HandlerFunc {
 }
 
 func setSessionCookie(w http.ResponseWriter, token string, expires time.Time, secure bool) {
+	name := sessionCookie
+	if secure {
+		name = sessionCookieTLS
+	}
 	http.SetCookie(w, &http.Cookie{
-		Name:     sessionCookie,
+		Name:     name,
 		Value:    token,
 		Path:     "/",
 		Expires:  expires,
@@ -365,10 +472,17 @@ func setSessionCookie(w http.ResponseWriter, token string, expires time.Time, se
 // clearSessionCookie expires the session cookie with the same attributes it
 // was set with, so browsers match and remove it.
 func clearSessionCookie(w http.ResponseWriter, secure bool) {
-	http.SetCookie(w, &http.Cookie{
-		Name: sessionCookie, Value: "", Path: "/", MaxAge: -1, HttpOnly: true,
-		Secure: secure, SameSite: http.SameSiteLaxMode,
-	})
+	names := []string{sessionCookie}
+	if secure {
+		// also the cookie of releases that did not use the prefix yet
+		names = []string{sessionCookieTLS, sessionCookie}
+	}
+	for _, name := range names {
+		http.SetCookie(w, &http.Cookie{
+			Name: name, Value: "", Path: "/", MaxAge: -1, HttpOnly: true,
+			Secure: secure, SameSite: http.SameSiteLaxMode,
+		})
+	}
 }
 
 // superadmin wraps an authed handler so only platform administrators reach it.
@@ -384,7 +498,11 @@ func (a *App) superadmin(h http.HandlerFunc) http.HandlerFunc {
 
 // deny answers 403 and records the refused attempt in the audit log.
 func (a *App) deny(w http.ResponseWriter, r *http.Request, action, msg string) {
-	a.audit(r.Context(), userFrom(r), clientIP(r), "denied."+action, msg)
+	// Refusals are written down up to a number per user and window: a
+	// member repeating a request must not fill the organization's log.
+	if u := userFrom(r); u != nil && a.limiter.take(budget{"denied-note:" + strconv.FormatInt(u.ID, 10), maxDeniedNotes}) {
+		a.audit(r.Context(), u, clientIP(r), "denied."+action, msg)
+	}
 	writeErr(w, http.StatusForbidden, msg)
 }
 

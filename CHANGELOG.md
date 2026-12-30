@@ -6,6 +6,107 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-30
+
+Hardening after a full security audit: limits that hold when requests
+arrive together, ceilings for what had none, and stricter handling of
+other servers and other sites. Changes that need a look before upgrading
+are in bold.
+
+### Security
+- Sign-in attempts are counted before they are checked, so attempts sent
+  at once count like attempts sent one after another; the same goes for
+  second-factor codes, password confirmations, new organizations and the
+  host limit. The budget of an account is per client network (an IPv4
+  address or an IPv6 /64), so a few wrong guesses at an account from one
+  place do not lock its owner out from another; a wider budget covers the
+  account from everywhere, and second-factor codes have one of their own. A code and an invitation work once, also when presented
+  by several requests at the same time.
+- At most 32 passwords wait to be hashed; beyond that a request is
+  answered at once with 503. Sign-in requests are limited to 64 KiB, and
+  an address or password longer than the allowed length is refused before
+  anything is looked up or written down.
+- Audit entries have a maximum size, refusals and blocked sign-ins are
+  noted a bounded number of times per window, failed Turnstile checks have
+  a budget per client network, and the audit log is kept for 400 days
+  (`AUDIT_RETENTION_DAYS`, `0` for ever).
+- **Over HTTPS the session cookie is named `__Host-dband_session`**, which
+  browsers accept only from the application's own host. Everybody signs in
+  once after the upgrade. Requests that change something are accepted only
+  from the application's own pages and only as JSON.
+- Changing the address, the second factor or a single sign-on connection
+  signs the account out everywhere else, as a password change does; a
+  user keeps the 20 newest sessions; Settings, Account has "Sign out
+  everywhere else".
+- A password that every guessing list starts with, or that is the
+  account's own address, is refused. Addresses with invisible characters
+  are refused; names and descriptions are stored without control and
+  direction characters.
+- A password set by a platform administrator is temporary: it works for
+  24 hours and the user sets their own before anything else.
+- Invitations are stored as digests of their tokens (pending ones carry
+  over). The link is shown when it is generated and not again; the list
+  shows who invited. An invitation is withdrawn when its author is removed
+  or stops being an admin. An organization has at most 50 pending.
+- **Hosts and folders are deleted by owners and admins.** Members still
+  add, edit and move them.
+- Moving folders, adding hosts and importing run under one lock per
+  organization: the tree cannot be given a loop and the host limit cannot
+  be exceeded by requests sent together. Every query that walks the tree
+  ends on any data.
+- The chart API bounds the resolution: a client cannot ask for a finer
+  one than the widest chart shows. An organization reads three chart series at a time.
+- Reports are laid out correctly in time zones where a day has no
+  midnight.
+- A probe that is restarted (its host or profile edited) waits for the
+  rest of its interval, its fping ends with it, and at most 256 run at a
+  time. fping and traceroute get none of the server's settings in their
+  environment.
+- `PROBE_PRIVATE_TARGETS=no` accepts and probes only hosts with public
+  addresses: names are resolved by the application and the checked address
+  is what is probed and traced. **It is the default with
+  `TEST_INSTANCE=yes`: hosts with private addresses on such an instance
+  are no longer probed unless `PROBE_PRIVATE_TARGETS=yes` is set.**
+- **An email channel for a mail server on the internet must sign in
+  (password or OAuth 2.0) on port 465 or 587.** A relay that takes mail
+  without signing in is for your own network: set
+  `NOTIFY_PRIVATE_TARGETS=yes` before you upgrade if you use one.
+- What a mail server sends during a delivery is limited to 256 KiB. When
+  the server of a channel changes, its stored password or token has to be
+  entered again. Errors of deliveries to an address somebody typed in are
+  the status code and a fixed text. Outbound connections are closed after the request.
+- An acknowledgement is announced to the channels once per incident.
+  Notifications are sent by a bounded number of workers; an organization
+  on a test instance can send 200 in 15 minutes.
+- An organization can have 500 alert rules, 100 channels, 100 probe
+  profiles and 2000 folders. The alert evaluator gives every organization
+  a share of time per pass.
+- The application's database sessions have limits (statement 5 minutes,
+  lock wait 30 seconds). When the role in `DATABASE_URL` is a superuser,
+  temporary files are limited to 2 GB too and statements run as
+  `driftband_app`, a role without access to the server's files and
+  programs. `scripts/upgrade-postgres.sh` and the documented restore leave
+  access rights out of the restore; the application grants them at start.
+- The HTTP server limits the time a request may take to arrive and its
+  answer to be taken. A maintenance window must end before 2100. A
+  stamped asset is cached for a year only under its real content hash.
+  Request paths are written to the log without control characters, and
+  `X-Forwarded-For` entries with a port are understood.
+
+### Changed
+- `docker-compose.yml`: the application container has a memory ceiling of
+  2 GB and a ceiling of 2048 processes (`APP_MEMORY_LIMIT`,
+  `APP_PIDS_LIMIT`); the database container drops the capabilities it does
+  not need and has a ceiling of 512 processes (`DB_PIDS_LIMIT`).
+- API: `GET /api/invites` returns `created_by` and no token;
+  `PATCH /api/admin/orgs/{id}/limits` keeps the host limit when
+  `host_limit` is left out; `POST /api/account/sessions/end-others` is
+  new; an unknown path under `/.well-known/` answers 404.
+- A report opened from its address is created when the reader asks for
+  it.
+- The scanners of the test suite get the image as an archive and a copy
+  of the tracked files, not the Docker socket and the working directory.
+
 ## [0.4.0] - 2026-12-28
 
 Host reports, and hardening of the application, its defaults and the
@@ -264,7 +365,8 @@ First public release.
 - Test suite on four layers: backend with the security matrix over every
   API route, supply chain scanning, browser tests and OWASP ZAP.
 
-[Unreleased]: https://github.com/lukmorawski/driftband/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/lukmorawski/driftband/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/lukmorawski/driftband/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/lukmorawski/driftband/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/lukmorawski/driftband/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/lukmorawski/driftband/compare/v0.2.1...v0.3.0

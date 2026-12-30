@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
@@ -158,7 +159,7 @@ func cleanText(s string, max int) string {
 
 func (a *App) handleImportSmokeping(w http.ResponseWriter, r *http.Request) {
 	u := userFrom(r)
-	if u.Role == "member" {
+	if !canManage(u.Role) {
 		a.deny(w, r, "import.smokeping", "only owners and admins can import")
 		return
 	}
@@ -182,8 +183,14 @@ func (a *App) handleImportSmokeping(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Plan first: count hosts and validate every address before writing.
+	// Where only public addresses are monitored the names are looked up
+	// here, within a time of their own; one that gives no answer in it is
+	// accepted, and every probe checks again.
+	publicOnly := a.publicTargetsOnly(r.Context(), u.OrgID)
+	lookups, cancelLookups := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancelLookups()
 	var hostCount, dynamic int
-	var invalid []string
+	var invalid, private []string
 	var walk func(n *spNode)
 	walk = func(n *spNode) {
 		host := ""
@@ -200,6 +207,11 @@ func (a *App) handleImportSmokeping(w http.ResponseWriter, r *http.Request) {
 				}
 			default:
 				hostCount++
+				if publicOnly {
+					if _, _, err := publicAddress(lookups, host); err != nil && len(private) < 5 {
+						private = append(private, cleanText(n.id, 60)+" (host = "+cleanText(host, 60)+")")
+					}
+				}
 			}
 		}
 		for _, c := range n.children {
@@ -215,11 +227,14 @@ func (a *App) handleImportSmokeping(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, msg)
 		return
 	}
-	if hostCount > maxImportHosts {
-		writeErr(w, http.StatusBadRequest, fmt.Sprintf("the config has %d hosts; one import can add at most %d", hostCount, maxImportHosts))
+	if len(private) > 0 {
+		msg := errPrivateProbe.Error() + ": " + strings.Join(private, ", ")
+		a.audit(r.Context(), u, clientIP(r), "import.rejected", msg)
+		writeErr(w, http.StatusBadRequest, msg)
 		return
 	}
-	if !a.checkHostQuota(w, r, hostCount) {
+	if hostCount > maxImportHosts {
+		writeErr(w, http.StatusBadRequest, fmt.Sprintf("the config has %d hosts; one import can add at most %d", hostCount, maxImportHosts))
 		return
 	}
 	var warnings []string
@@ -238,14 +253,8 @@ func (a *App) handleImportSmokeping(w http.ResponseWriter, r *http.Request) {
 		defProf = &pid
 	}
 
-	tx, err := a.db.Begin(ctx)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "db error")
-		return
-	}
-	defer tx.Rollback(ctx)
-
 	var folders, hosts int
+	var tx pgx.Tx
 	var ins func(n *spNode, parentID *int64, parentDepth int) error
 	ins = func(n *spNode, parentID *int64, parentDepth int) error {
 		name := cleanText(firstNonEmpty(n.props["menu"], n.props["title"], n.id), 200)
@@ -294,14 +303,21 @@ func (a *App) handleImportSmokeping(w http.ResponseWriter, r *http.Request) {
 		return nil
 	}
 
-	for _, n := range roots {
-		if err := ins(n, nil, 0); err != nil {
-			writeErr(w, http.StatusInternalServerError, "insert failed")
-			return
+	// The limits are checked and the tree is written under the tree lock.
+	err := a.treeTx(ctx, u.OrgID, func(t pgx.Tx) error {
+		tx = t
+		if msg := a.hostQuotaMsg(ctx, tx, u.OrgID, hostCount); msg != "" {
+			return &refusal{deny: "host.limit", msg: msg}
 		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		writeErr(w, http.StatusInternalServerError, "commit failed")
+		for _, n := range roots {
+			if err := ins(n, nil, 0); err != nil {
+				return err
+			}
+		}
+		return folderQuota(ctx, tx, u.OrgID, 0)
+	})
+	if err != nil {
+		a.writeTreeErr(w, r, err, "insert failed")
 		return
 	}
 	a.audit(ctx, u, clientIP(r), "import.smokeping", strconv.Itoa(folders)+" folders, "+strconv.Itoa(hosts)+" hosts")

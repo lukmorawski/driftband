@@ -39,7 +39,7 @@ func TestFpingCycle(t *testing.T) {
 	if _, err := exec.LookPath("fping"); err != nil {
 		t.Skip("fping not installed")
 	}
-	rtts, sent, recv := fpingOnce(hostSpec{host: "127.0.0.1", pingCount: 3, packetSize: 56})
+	rtts, sent, recv := fpingOnce(context.Background(), hostSpec{host: "127.0.0.1", pingCount: 3, packetSize: 56})
 	if sent != 3 || recv != 3 || len(rtts) != 3 {
 		t.Fatalf("loopback cycle: sent %d recv %d rtts %v", sent, recv, rtts)
 	}
@@ -49,7 +49,7 @@ func TestFpingCycle(t *testing.T) {
 		}
 	}
 	// An address that never answers: every ping is lost, the cycle still ends.
-	rtts, sent, recv = fpingOnce(hostSpec{host: "192.0.2.1", pingCount: 2, packetSize: 56})
+	rtts, sent, recv = fpingOnce(context.Background(), hostSpec{host: "192.0.2.1", pingCount: 2, packetSize: 56})
 	if sent != 2 || recv != 0 || len(rtts) != 0 {
 		t.Errorf("unreachable cycle: sent %d recv %d rtts %v", sent, recv, rtts)
 	}
@@ -185,8 +185,8 @@ func TestRollupPassBackfillsAndAdvances(t *testing.T) {
 	}
 	var audited int
 	_ = testDB.QueryRow(ctx, `SELECT count(*) FROM audit_log WHERE action = 'system.rollup_backfill' AND detail LIKE $1`, pathf("host %d from %%", hostID)).Scan(&audited)
-	if audited != 1 {
-		t.Errorf("backfill audited %d times", audited)
+	if audited != 0 {
+		t.Errorf("backfill wrote %d audit entries; it belongs in the log, every new host passes here", audited)
 	}
 	// A second pass has nothing new to do and keeps the watermark.
 	rw.pass(ctx)

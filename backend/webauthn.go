@@ -367,6 +367,7 @@ func (a *App) handleWebauthnRegisterFinish(w http.ResponseWriter, r *http.Reques
 		writeErr(w, http.StatusInternalServerError, "insert failed")
 		return
 	}
+	a.endOtherSessions(r, u.ID)
 	a.audit(ctx, u, clientIP(r), "account.webauthn_add", kindLabel(kind)+" \""+name+"\"")
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "credential": credentialView(c)})
 }
@@ -400,6 +401,7 @@ func (a *App) handleWebauthnDelete(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "delete failed")
 		return
 	}
+	a.endOtherSessions(r, u.ID)
 	a.audit(ctx, u, clientIP(r), "account.webauthn_remove", kindLabel(kind)+" \""+name+"\"")
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

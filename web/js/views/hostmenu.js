@@ -237,7 +237,8 @@ export function hostMenu({ me, onSelect, onAdd, onEdit, onDelete, onMove }) {
       canNest ? iconBtn(icons.folder, "Add folder", () => onAdd(n.id, "folder")) : null,
       isFolder ? iconBtn(icons.host, "Add host", () => onAdd(n.id, "host")) : null,
       iconBtn(icons.edit, "Edit", () => onEdit(n)),
-      iconBtn(icons.trash, "Delete", () => onDelete(n)));
+      // deleting takes the history along: for owners and admins
+      me.role === "owner" || me.role === "admin" ? iconBtn(icons.trash, "Delete", () => onDelete(n)) : null);
   }
   // one row of the menu; label is what stands for the name (the list
   // layout shows a folder's whole path)
